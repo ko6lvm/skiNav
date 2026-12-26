@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from pack_builder.dem import DemGrid, generate_contours_geojson, render_hillshade_png
 from pack_builder.graph import canon_slug, haversine_m, segment_intersection_params
 from pack_builder.osm import is_excluded_lifecycle
-from pack_builder.terrain_assets import _point_in_ring, _signed_area_m2, _trace_mask_polygons
+from pack_builder.terrain_assets import _point_in_ring, _signed_area_m2, _tile_range_for_bbox, _trace_mask_polygons
 from pack_builder.validate import shortest_path, validate_pack
 from PIL import Image, ImageDraw
 
@@ -148,6 +148,16 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manifest["demPyramid"]["minZoom"], 12)
         self.assertEqual(self.manifest["demPyramid"]["maxZoom"], 13)
         expected_bounds = self.manifest["demPyramid"]["tileBounds"]
+        tb_dict = {
+            "west": expected_bounds[0],
+            "south": expected_bounds[1],
+            "east": expected_bounds[2],
+            "north": expected_bounds[3],
+        }
+        for z in (12, 13):
+            for tx, ty in _tile_range_for_bbox(tb_dict, z):
+                tile_file = dem_dir / str(z) / str(tx) / f"{ty}.png"
+                self.assertTrue(tile_file.is_file(), f"Missing bundled DEM tile for tileBounds: {z}/{tx}/{ty}.png")
 
         # Un-inverted landcover net area & alpine resort boundary containment checks
         def fc_net_area_km2(path: Path) -> float:

@@ -7,9 +7,9 @@
   const snapshotMode = params.get('snapshot') === '1';
 
   const DEFAULT_CAMERA = {
-    center: [-120.0508, 38.4892],
+    center: [-120.0492, 38.4892],
     bearing: 202,
-    zoom: 13.7,
+    zoom: 13.55,
     pitch3d: 46,
   };
   const MAX_BOUNDS = [
@@ -39,7 +39,7 @@
   let currentIsNavigating = false;
   let hasNavZoomed = false;
   let userPanPauseUntilMs = 0;
-  let currentPadding = { top: 88, bottom: 88, left: 0, right: 80 };
+  let currentPadding = { top: 88, bottom: 88, left: 0, right: 0 };
   let lastBearingPostMs = 0;
   let themeSeq = 0;
   let contextLostTimer = null;
@@ -331,7 +331,7 @@
       const container = map.getContainer();
       const cw = container ? container.clientWidth : 400;
       const ch = container ? container.clientHeight : 800;
-      const baseExtra = extraPadding || { top: 18, bottom: 18, left: 22, right: 22 };
+      const baseExtra = extraPadding || { top: 18, bottom: 18, left: 22, right: 76 };
       // MapLibre fitBounds sums map.getPadding() + opts.padding; clamp safely so fitBounds never aborts.
       const maxH = Math.max(80, Math.floor(ch * 0.78));
       const maxW = Math.max(80, Math.floor(cw * 0.78));

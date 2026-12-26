@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 
 private const val ASSET_HOST = "appassets.androidplatform.net"
 private const val ASSET_ORIGIN = "https://$ASSET_HOST"
-private const val RIGHT_RAIL_PADDING_CSS_PX = 80
+private const val RIGHT_RAIL_PADDING_CSS_PX = 76
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
@@ -112,7 +112,7 @@ fun SkiWebMapCanvas(
             .put("top", topPaddingDp.roundToInt().coerceAtLeast(0))
             .put("bottom", bottomPaddingDp.roundToInt().coerceAtLeast(0))
             .put("left", 0)
-            .put("right", RIGHT_RAIL_PADDING_CSS_PX)
+            .put("right", 0)
         evalJs("window.SkiNavMap && window.SkiNavMap.setPadding($pad);")
     }
 
@@ -124,12 +124,12 @@ fun SkiWebMapCanvas(
             .put("west", gb.west)
             .put("north", gb.north)
             .put("east", gb.east)
-        // Small breathing margin only; currentPadding is already set via setPadding()
+        // Small breathing margin plus right-rail clearance; top/bottom come from setPadding()
         val extraPad = JSONObject()
             .put("top", 18)
             .put("bottom", 18)
             .put("left", 22)
-            .put("right", 22)
+            .put("right", RIGHT_RAIL_PADDING_CSS_PX)
         evalJs("window.SkiNavMap && window.SkiNavMap.fitRoute($bounds, $extraPad);")
     }
 

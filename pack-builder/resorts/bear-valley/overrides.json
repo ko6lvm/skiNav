@@ -28,9 +28,9 @@
   },
   "defaultCamera": {
     "lat": 38.4892,
-    "lon": -120.0508,
+    "lon": -120.0492,
     "bearing": 202.0,
-    "zoom": 13.7,
+    "zoom": 13.55,
     "pitch3d": 46.0
   },
   "osmBbox": {

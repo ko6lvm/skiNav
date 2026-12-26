@@ -64,7 +64,8 @@ def _tile_bounds_lonlat(tiles: list[tuple[int, int]], z: int) -> list[float]:
     east = max((tx + 1) / n * 360.0 - 180.0 for tx, _ in tiles)
     north = max(math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * ty / n)))) for _, ty in tiles)
     south = min(math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (ty + 1) / n)))) for _, ty in tiles)
-    return [round(west, 6), round(south, 6), round(east, 6), round(north, 6)]
+    eps = 1e-4
+    return [round(west + eps, 6), round(south + eps, 6), round(east - eps, 6), round(north - eps, 6)]
 
 
 def build_dem_pyramid(

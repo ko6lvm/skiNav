@@ -270,7 +270,7 @@ async function main() {
     const info5 = await page.evaluate(async (r) => {
       await window.SkiNavMap.setTheme('dark');
       await window.SkiNavMap.waitIdle();
-      window.SkiNavMap.setPadding({ top: 96, bottom: 320, left: 0, right: 80 });
+      window.SkiNavMap.setPadding({ top: 96, bottom: 320, left: 0, right: 0 });
       window.SkiNavMap.setRoute(r.geoJson);
       window.SkiNavMap.fitRoute(r.bounds);
       await window.SkiNavMap.waitIdle();
@@ -286,11 +286,11 @@ async function main() {
     // 6. Overhead 2D Day (pitch=0)
     await page.evaluate(async () => {
       window.SkiNavMap.setRoute({ type: 'FeatureCollection', features: [] });
-      window.SkiNavMap.setPadding({ top: 96, bottom: 92, left: 0, right: 80 });
+      window.SkiNavMap.setPadding({ top: 96, bottom: 92, left: 0, right: 0 });
       await window.SkiNavMap.setTheme('light');
       await window.SkiNavMap.waitIdle();
       window.SkiNavMap.set3d(false);
-      window.SkiNavMap.setCamera({ center: [-120.0508, 38.4892], zoom: 13.65, pitch: 0, bearing: 202 });
+      window.SkiNavMap.setCamera({ center: [-120.0492, 38.4892], zoom: 13.5, pitch: 0, bearing: 202 });
       await window.SkiNavMap.waitIdle();
     });
     await page.waitForTimeout(350);

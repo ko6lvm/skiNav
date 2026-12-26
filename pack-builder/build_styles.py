@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_DEM_BOUNDS = [-120.146484, 38.410558, -119.970703, 38.582526]
+DEFAULT_DEM_BOUNDS = [-120.146384, 38.410658, -119.970803, 38.582426]
 
 
 def _make_style(
