@@ -42,6 +42,7 @@ function startServer() {
       const rel = reqPath.slice('/assets/'.length);
       const full = path.resolve(assetsRoot, rel);
       if (!full.startsWith(assetsRoot) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+        console.error('LOCAL_404:', reqPath);
         res.writeHead(404);
         res.end('Not found');
         return;
@@ -190,6 +191,11 @@ async function main() {
     });
 
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('response', (resp) => {
+      if (resp.status() >= 400) {
+        errors.push(`HTTP ${resp.status()}: ${resp.url()}`);
+      }
+    });
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         errors.push(`console.error: ${msg.text()}`);

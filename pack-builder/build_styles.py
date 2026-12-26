@@ -186,6 +186,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
             "dem": {
                 "type": "raster-dem",
                 "tiles": [f"{p}/dem/{{z}}/{{x}}/{{y}}.png"],
+                "bounds": [-120.102539, 38.444985, -119.992676, 38.530979],
                 "tileSize": 256,
                 "minzoom": 12,
                 "maxzoom": 14,

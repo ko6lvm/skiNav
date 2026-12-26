@@ -13,8 +13,8 @@
     pitch3d: 48,
   };
   const MAX_BOUNDS = [
-    [-120.070, 38.464],
-    [-120.036, 38.503],
+    [-120.080, 38.456],
+    [-120.026, 38.510],
   ];
   const TERRAIN_CFG = { source: 'dem', exaggeration: 1.35 };
 

@@ -67,6 +67,7 @@ jobs:
           NODE_PATH: /tmp/pw/node_modules
         run: node tools/render_map_snapshots.mjs
       - name: Upload map snapshot PNGs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: skinav-map-snapshots
