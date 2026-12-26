@@ -59,6 +59,7 @@ fun AgyButton(
     enabled: Boolean = true,
     pill: Boolean = false,
     minHeight: Dp = 48.dp,
+    horizontalPadding: Dp = 14.dp,
     containerColor: Color? = null,
     contentColor: Color? = null,
     borderColor: Color? = null,
@@ -121,7 +122,7 @@ fun AgyButton(
         border = if (strokeColor == Color.Transparent) null else BorderStroke(1.dp, strokeColor),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

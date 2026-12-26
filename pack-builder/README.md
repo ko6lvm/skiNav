@@ -1,8 +1,8 @@
 # skiNav Pack Builder
 
-Pure-Python 3 compiler that turns OpenStreetMap ski geometry, DEM elevation data (Open-Meteo Copernicus grid + USGS 3DEP 1 m LiDAR EPQS point refinement), and hand-curated resort overrides into a validated, offline-ready `skiNav` Resort Pack.
+Pure-Python 3 compiler that turns OpenStreetMap ski geometry, AWS Terrarium DEM elevation tiles (`z12–z13` bundled pyramid with `+5 km` horizon; `z14` cached for contour/slope mosaics) + USGS 3DEP 1 m LiDAR EPQS point refinement, 4-band USGS NAIP RGB+NIR imagery (NDVI canopy/cliff vectorization), and hand-curated resort overrides into a validated, offline-ready `skiNav` Resort Pack.
 
-Zero native GIS dependencies (uses Python stdlib + `requests` + `Pillow`).
+Zero native GIS dependencies (uses Python 3 stdlib `urllib` + `Pillow`).
 
 ## Usage
 

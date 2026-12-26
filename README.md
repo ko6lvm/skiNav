@@ -3,7 +3,7 @@
 Offline-first, ski-aware turn-by-turn navigation for **Bear Valley Mountain Resort** (California), built to run **in tandem with Slopes** (zero vertical/speed/distance recording — lightweight `"Navigated Run: Point A → Point B"` cards only, active-nav-only foreground service).
 
 ## Why Bear Valley?
-Bear Valley is an **upside-down (mid-mountain base)** ski resort: the Day Lodge and main parking sit mid-mountain (~7,750 ft / 2,365 m), so skiing down into **Polar Express** or **Grizzly Bowl** (~6,620 ft / 2,018 m) requires riding lifts back *up* to return. Cell service is spotty across upper/backside zones.
+Bear Valley is an **upside-down (mid-mountain base)** ski resort: the Day Lodge and main parking sit mid-mountain (~7,750 ft / 2,365 m), so skiing down into **Polar Express** base (~7,533 ft / 2,296 m) or **Grizzly Bowl** (~6,622 ft / 2,018 m) requires riding lifts back *up* to return. Cell service is spotty across upper/backside zones.
 
 ## Architecture
 
@@ -20,12 +20,12 @@ tools/
 
 ## Key Features
 - **Offline Resort Pack & Vector Alpine Cartography** bundled in APK assets (`android/app/src/main/assets/`):
-  - `9` active lifts (plus `83` real OSM pylons and `15` stations), `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub`, `Kodiak`, `Rodeo` orange zone corridors + variable-anchor labels), `7` POIs, `100 ft` / `500 ft` imperial contours generated from full-resolution Terrarium DEM, vectorized **USGS NAIP-NDVI conifer forest canopy** + **granite cliffs** + carved **snow piste clearings** + OSM resort boundary (`relation/16792393`), buildings, parking lots, roads, water, and landmarks.
-  - Quantized `z12–z14` Terrarium DEM pyramid (`B & 0xF0`, horizon-padded `+2 km` at `z13–z14` and `+5 km` at `z12`) driving GPU `setTerrain` and GPU `hillshade` — zero pixelated raster-baked trails and zero checkerboard quilting.
+  - `9` active lifts (plus `83` real OSM pylons and `15` stations), `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub`, `Kodiak`, `Rodeo` orange zone corridors with fixed non-crossing labels), `7` POIs, `100 ft` / `500 ft` imperial contours generated from smoothed `z13–z14` Terrarium DEM, vectorized **USGS NAIP-NDVI conifer forest canopy** (`+4 km` padding) + **granite cliffs** + carved **snow piste clearings** + OSM alpine resort boundary (`relation/16792393`), buildings, parking lots, roads, water, and landmarks.
+  - Quantized `z12–z13` Terrarium DEM pyramid (`26` tiles, `B & 0xF0`, horizon-padded `+5 km`) driving GPU `setTerrain` and GPU `hillshade` — zero pixelated raster-baked trails and zero checkerboard quilting.
 - **Unified Offline 2D/3D Engine + Dual Alpine Themes**:
-  - Single persistent Android `WebView` running vendored **`maplibre-gl@5.24.2`** (`WebViewAssetLoader`, `blockNetworkLoads = true`, `allowFileAccess = false`, local Noto Sans PBF glyphs & 2× sprites). Toggling **`2D`/`3D`** smoothly transitions `pitch` (`0° ↔ 48°`) on the exact same camera.
+  - Single persistent Android `WebView` running vendored **`maplibre-gl@5.24.2`** (`WebViewAssetLoader`, `blockNetworkLoads = true`, `allowFileAccess = false`, local Noto Sans PBF glyphs & 2× sprites). Toggling **`2D`/`3D`** smoothly transitions `pitch` (`0° ↔ 46°`) on the exact same camera.
   - Supports **Auto | Day | Dusk** (`Alpine Day` daylight snow + `Alpine Dusk` low-glare dark mode with `#0B0B0C` black diamonds in silver halo) matching the AgyRemote Pure + Iris UI chrome.
-  - Route previews auto-zoom with sheet-aware padding, highlighting **lifts taken in the route in red (`#DC2626`/`#EF4444`)** and ski/walk legs in **Iris (`#6D4EB3`/`#A78BFA`)**.
+  - Route previews auto-zoom with CSS-px sheet-aware padding and Start/End markers, highlighting **lifts taken in the route in red (`#DC2626`/`#EF4444`)** and ski/walk legs in **Iris (`#6D4EB3`/`#A78BFA`)**. Active navigation automatically follows GPS (pausing `8 s` on manual pan).
   - On-mountain UX: **tap-to-inspect** compact card (`Route here` / `Mark closed`), **bottom dock** `Where to? | Lifts (open/total) | Runs (N)`, right-edge **Compass / 3D / Fit·Loc** rail, and `Flag issue` inside quick controls.
 - **Bear Valley-specific topology fixes** in [overrides.json](pack-builder/resorts/bear-valley/overrides.json):
   - Excludes abandoned OSM `Cub` (`way 258027230`); reverses inverted `Lil' Cub` carpet (`way 1565059116`).

@@ -26,11 +26,16 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        controller = AppController(applicationContext)
-        requestRuntimePermissions()
+        controller = (application as SkiNavApplication).controller
+        if (!controller.hasLocationPermission()) {
+            requestRuntimePermissions()
+        }
         setContent {
             SkiNavTheme {
-                MainScreen(controller)
+                MainScreen(
+                    controller = controller,
+                    onRequestLocationPermission = ::requestRuntimePermissions,
+                )
             }
         }
     }
@@ -44,10 +49,5 @@ class MainActivity : ComponentActivity() {
             }
         }
         permLauncher.launch(wanted.toTypedArray())
-    }
-
-    override fun onDestroy() {
-        controller.destroy()
-        super.onDestroy()
     }
 }

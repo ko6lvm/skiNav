@@ -58,6 +58,15 @@ def _download_raw_terrarium(z: int, tx: int, ty: int, raw_cache: Path, refresh: 
     raise RuntimeError(f"Failed to download Terrarium tile {z}/{tx}/{ty}: {last_err}")
 
 
+def _tile_bounds_lonlat(tiles: list[tuple[int, int]], z: int) -> list[float]:
+    n = float(2 ** z)
+    west = min(tx / n * 360.0 - 180.0 for tx, _ in tiles)
+    east = max((tx + 1) / n * 360.0 - 180.0 for tx, _ in tiles)
+    north = max(math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * ty / n)))) for _, ty in tiles)
+    south = min(math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (ty + 1) / n)))) for _, ty in tiles)
+    return [round(west, 6), round(south, 6), round(east, 6), round(north, 6)]
+
+
 def build_dem_pyramid(
     camera_bounds: dict[str, float],
     cache_dir: Path,
@@ -65,37 +74,47 @@ def build_dem_pyramid(
     quant_mask: int = 0xF0,
     refresh: bool = False,
 ) -> tuple[dict[str, Any], DemGrid]:
-    """Build quantized z12-z14 Terrarium PNG pyramid + smoothed high-res local DemGrid."""
+    """Build quantized z12-z13 Terrarium PNG pyramid over ext_5km + smoothed ext_4km DemGrid."""
     raw_cache = cache_dir / "terrarium"
     if out_dem_dir.exists():
         shutil.rmtree(out_dem_dir)
     out_dem_dir.mkdir(parents=True, exist_ok=True)
 
     ext_2km = _expand_bbox_m(camera_bounds, 2000.0)
+    ext_4km = _expand_bbox_m(camera_bounds, 4000.0)
     ext_5km = _expand_bbox_m(camera_bounds, 5000.0)
 
-    plan: list[tuple[int, int, int]] = []
-    for tx, ty in _tile_range_for_bbox(ext_5km, 12):
-        plan.append((12, tx, ty))
-    for z in (13, 14):
-        for tx, ty in _tile_range_for_bbox(ext_2km, z):
-            plan.append((z, tx, ty))
+    bundle_plan: list[tuple[int, int, int]] = []
+    z12_tiles = _tile_range_for_bbox(ext_5km, 12)
+    z13_tiles = _tile_range_for_bbox(ext_5km, 13)
+    for tx, ty in z12_tiles:
+        bundle_plan.append((12, tx, ty))
+    for tx, ty in z13_tiles:
+        bundle_plan.append((13, tx, ty))
+
+    z14_plan: list[tuple[int, int, int]] = [
+        (14, tx, ty) for tx, ty in _tile_range_for_bbox(ext_2km, 14)
+    ]
 
     def fetch_one(item: tuple[int, int, int]) -> tuple[int, int, int, Path]:
         z, tx, ty = item
         p = _download_raw_terrarium(z, tx, ty, raw_cache, refresh=refresh)
         return z, tx, ty, p
 
-    results: list[tuple[int, int, int, Path]] = []
     with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(fetch_one, plan))
+        results = list(pool.map(fetch_one, bundle_plan + z14_plan))
 
     total_bytes = 0
+    z13_imgs: dict[tuple[int, int], Any] = {}
     z14_imgs: dict[tuple[int, int], Any] = {}
     for z, tx, ty, src_path in results:
         img = Image.open(src_path).convert("RGB")
-        if z == 14:
+        if z == 13:
+            z13_imgs[(tx, ty)] = img.load()
+        elif z == 14:
             z14_imgs[(tx, ty)] = img.load()
+            # Keep z14 cached strictly for contour/slope mosaic generation (bundle z12-z13)
+            continue
         if quant_mask != 0xFF:
             r_ch, g_ch, b_ch = img.split()
             b_q = b_ch.point(lambda v: v & quant_mask)
@@ -105,22 +124,30 @@ def build_dem_pyramid(
         img.save(dst, format="PNG", optimize=True, compress_level=9)
         total_bytes += dst.stat().st_size
 
-    # Build prefiltered ~28 m DemGrid over ext_2km from z14 mosaic (box-averaged 3x3)
-    rows, cols = 190, 180
-    south, west, north, east = ext_2km["south"], ext_2km["west"], ext_2km["north"], ext_2km["east"]
+    # Build prefiltered DemGrid over ext_4km (z14 inside ext_2km, z13 outside)
+    rows, cols = 220, 210
+    south, west, north, east = ext_4km["south"], ext_4km["west"], ext_4km["north"], ext_4km["east"]
     dlat = (north - south) / max(1, rows - 1)
     dlon = (east - west) / max(1, cols - 1)
 
-    def sample_z14(lat: float, lon: float) -> float:
-        xf, yf = _latlon_to_tile_xy(lat, lon, 14)
-        tx, ty = int(math.floor(xf)), int(math.floor(yf))
-        px = max(0, min(255, int(math.floor((xf - tx) * 256.0))))
-        py = max(0, min(255, int(math.floor((yf - ty) * 256.0))))
-        access = z14_imgs.get((tx, ty))
-        if access is None:
-            return 2200.0
-        r_px, g_px, b_px = access[px, py]
-        return (r_px * 256.0 + g_px + b_px / 256.0) - 32768.0
+    def sample_mosaic(lat: float, lon: float) -> float:
+        xf14, yf14 = _latlon_to_tile_xy(lat, lon, 14)
+        tx14, ty14 = int(math.floor(xf14)), int(math.floor(yf14))
+        acc14 = z14_imgs.get((tx14, ty14))
+        if acc14 is not None:
+            px = max(0, min(255, int(math.floor((xf14 - tx14) * 256.0))))
+            py = max(0, min(255, int(math.floor((yf14 - ty14) * 256.0))))
+            r_px, g_px, b_px = acc14[px, py]
+            return (r_px * 256.0 + g_px + b_px / 256.0) - 32768.0
+        xf13, yf13 = _latlon_to_tile_xy(lat, lon, 13)
+        tx13, ty13 = int(math.floor(xf13)), int(math.floor(yf13))
+        acc13 = z13_imgs.get((tx13, ty13))
+        if acc13 is not None:
+            px = max(0, min(255, int(math.floor((xf13 - tx13) * 256.0))))
+            py = max(0, min(255, int(math.floor((yf13 - ty13) * 256.0))))
+            r_px, g_px, b_px = acc13[px, py]
+            return (r_px * 256.0 + g_px + b_px / 256.0) - 32768.0
+        return 2200.0
 
     raw_grid: list[list[float]] = []
     for r in range(rows):
@@ -130,10 +157,10 @@ def build_dem_pyramid(
             lon = west + c * dlon
             # 2x2 supersample prefilter kills aliasing
             s = (
-                sample_z14(lat - dlat * 0.25, lon - dlon * 0.25)
-                + sample_z14(lat - dlat * 0.25, lon + dlon * 0.25)
-                + sample_z14(lat + dlat * 0.25, lon - dlon * 0.25)
-                + sample_z14(lat + dlat * 0.25, lon + dlon * 0.25)
+                sample_mosaic(lat - dlat * 0.25, lon - dlon * 0.25)
+                + sample_mosaic(lat - dlat * 0.25, lon + dlon * 0.25)
+                + sample_mosaic(lat + dlat * 0.25, lon - dlon * 0.25)
+                + sample_mosaic(lat + dlat * 0.25, lon + dlon * 0.25)
             ) * 0.25
             row.append(s)
         raw_grid.append(row)
@@ -154,15 +181,17 @@ def build_dem_pyramid(
                 (tmp_grid[rm][c] + 2.0 * tmp_grid[r][c] + tmp_grid[rp][c]) * 0.25, 2
             )
 
+    tile_bounds = _tile_bounds_lonlat(z13_tiles, 13)
     mosaic_dem = DemGrid(south, west, north, east, rows, cols, smooth_grid)
     meta = {
         "minZoom": 12,
-        "maxZoom": 14,
-        "tileCount": len(results),
+        "maxZoom": 13,
+        "tileCount": len(bundle_plan),
         "totalBytes": total_bytes,
         "quantMask": f"0x{quant_mask:02X}",
         "bounds": ext_5km,
-        "highResBounds": ext_2km,
+        "highResBounds": ext_4km,
+        "tileBounds": tile_bounds,
     }
     return meta, mosaic_dem
 
@@ -257,20 +286,20 @@ def _trace_mask_polygons(
     # Directed edge table leaving inside (1) on the LEFT side of each segment (CCW outer, CW hole)
     # Corners: BL(0), BR(1), TR(2), TL(3) | Edges: 0=B(0-1), 1=R(1-2), 2=T(2-3), 3=L(3-0)
     directed_edges: dict[int, list[tuple[int, int]]] = {
-        1: [(3, 0)],
-        2: [(0, 1)],
-        3: [(3, 1)],
-        4: [(1, 2)],
-        5: [(3, 0), (1, 2)],
-        6: [(0, 2)],
-        7: [(3, 2)],
-        8: [(2, 3)],
-        9: [(2, 0)],
-        10: [(0, 1), (2, 3)],
-        11: [(2, 1)],
-        12: [(1, 3)],
-        13: [(1, 0)],
-        14: [(0, 3)],
+        1: [(0, 3)],
+        2: [(1, 0)],
+        3: [(1, 3)],
+        4: [(2, 1)],
+        5: [(0, 3), (2, 1)],
+        6: [(2, 0)],
+        7: [(2, 3)],
+        8: [(3, 2)],
+        9: [(0, 2)],
+        10: [(1, 0), (3, 2)],
+        11: [(1, 2)],
+        12: [(3, 1)],
+        13: [(0, 1)],
+        14: [(3, 0)],
     }
 
     adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
@@ -523,9 +552,9 @@ def _draw_geo_polygon(
 ) -> None:
     if len(ring_latlon) < 3:
         return
-    sx = (w - 1) / (bbox["east"] - bbox["west"])
-    sy = (h - 1) / (bbox["north"] - bbox["south"])
-    pts = [((lo - bbox["west"]) * sx, (bbox["north"] - la) * sy) for la, lo in ring_latlon]
+    sx = float(w) / (bbox["east"] - bbox["west"])
+    sy = float(h) / (bbox["north"] - bbox["south"])
+    pts = [((lo - bbox["west"]) * sx - 0.5, (bbox["north"] - la) * sy - 0.5) for la, lo in ring_latlon]
     draw.polygon(pts, fill=fill)
 
 
@@ -540,9 +569,9 @@ def _draw_geo_line(
 ) -> None:
     if len(coords_latlon) < 2:
         return
-    sx = (w - 1) / (bbox["east"] - bbox["west"])
-    sy = (h - 1) / (bbox["north"] - bbox["south"])
-    pts = [((lo - bbox["west"]) * sx, (bbox["north"] - la) * sy) for la, lo in coords_latlon]
+    sx = float(w) / (bbox["east"] - bbox["west"])
+    sy = float(h) / (bbox["north"] - bbox["south"])
+    pts = [((lo - bbox["west"]) * sx - 0.5, (bbox["north"] - la) * sy - 0.5) for la, lo in coords_latlon]
     draw.line(pts, fill=fill, width=max(1, width_px), joint="curve")
     r = max(1, width_px // 2)
     for x, y in (pts[0], pts[-1]):
@@ -557,7 +586,8 @@ def vectorize_landcover(
     trails_fc: dict[str, Any],
     zones_fc: dict[str, Any],
     parks_fc: dict[str, Any],
-    grid_size: int = 280,
+    grid_size: int = 340,
+    forest_simplify_m: float = 10.5,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Vectorize conifer forest canopy and exposed granite cliffs into crisp GeoJSON."""
     w = h = grid_size
@@ -576,9 +606,9 @@ def vectorize_landcover(
         naip_px = naip_img.resize((w, h), Image.Resampling.BILINEAR).load()
 
     for py in range(h):
-        lat = ext_bbox["north"] - (ext_bbox["north"] - ext_bbox["south"]) * (py / max(1, h - 1))
+        lat = ext_bbox["north"] - (ext_bbox["north"] - ext_bbox["south"]) * ((py + 0.5) / float(h))
         for px in range(w):
-            lon = ext_bbox["west"] + (ext_bbox["east"] - ext_bbox["west"]) * (px / max(1, w - 1))
+            lon = ext_bbox["west"] + (ext_bbox["east"] - ext_bbox["west"]) * ((px + 0.5) / float(w))
             z = dem_mosaic.sample(lat, lon)
             dlat_s = 12.0 / 110540.0
             dlon_s = 12.0 / (111320.0 * math.cos(math.radians(mid_lat)))
@@ -593,7 +623,7 @@ def vectorize_landcover(
                 ndvi = (nir_v - r_v) / denom if denom > 1.0 else 0.0
                 if ndvi > 0.20 and vis < 115.0:
                     fp[px, py] = 255
-                if (slope_deg > 33.0 and ndvi < 0.14) or (ndvi < 0.08 and vis > 110.0 and slope_deg > 22.0):
+                if (slope_deg > 31.0 and ndvi < 0.15) or (ndvi < 0.08 and vis > 105.0 and slope_deg > 20.0):
                     rp[px, py] = 255
             else:
                 if z < 2480.0 and slope_deg < 30.0:
@@ -661,8 +691,8 @@ def vectorize_landcover(
             if r_px_read[px, py] >= 128:
                 f_px_write[px, py] = 0
 
-    forest_fc = _trace_mask_polygons(forest_img, ext_bbox, simplify_m=9.0, min_area_m2=1500.0, props={"kind": "forest"})
-    rock_fc = _trace_mask_polygons(rock_img, ext_bbox, simplify_m=8.0, min_area_m2=900.0, props={"kind": "rock"})
+    forest_fc = _trace_mask_polygons(forest_img, ext_bbox, simplify_m=forest_simplify_m, min_area_m2=1500.0, props={"kind": "forest"})
+    rock_fc = _trace_mask_polygons(rock_img, ext_bbox, simplify_m=8.5, min_area_m2=900.0, props={"kind": "rock"})
     return forest_fc, rock_fc
 
 
@@ -728,10 +758,23 @@ def build_resort_boundary_and_context(
             (camera_bounds["south"], camera_bounds["west"]),
         ]]
 
-    # Pick largest boundary ring
+    # Pick the alpine resort boundary ring containing Day Lodge (or defaultCamera)
     mid_lat = 0.5 * (camera_bounds["south"] + camera_bounds["north"])
+    primary_lodge_id = overrides.get("primaryLodgePoiId")
+    lodge_poi = next((p for p in overrides.get("pois", []) if p.get("id") == primary_lodge_id), None)
+    if lodge_poi is not None:
+        anchor_lat, anchor_lon = float(lodge_poi["lat"]), float(lodge_poi["lon"])
+    else:
+        dc = overrides.get("defaultCamera", {})
+        anchor_lat = float(dc.get("lat", mid_lat))
+        anchor_lon = float(dc.get("lon", 0.5 * (camera_bounds["west"] + camera_bounds["east"])))
+    matching_rings = [
+        r for r in boundary_rings
+        if _point_in_ring(anchor_lon, anchor_lat, [(lo, la) for la, lo in r])
+    ]
+    candidates = matching_rings if matching_rings else boundary_rings
     best_ring = max(
-        boundary_rings,
+        candidates,
         key=lambda r: abs(_signed_area_m2([(lo, la) for la, lo in r], mid_lat)),
     )
     hole_lonlat = [(lo, la) for la, lo in best_ring]
@@ -838,9 +881,23 @@ def build_resort_boundary_and_context(
                 "geometry": {"type": "Point", "coordinates": [round(sn["lon"], 6), round(sn["lat"], 6)]},
             })
 
+    summit_pois = [
+        (float(p["lat"]), float(p["lon"]))
+        for p in overrides.get("pois", [])
+        if p.get("category") == "summit"
+    ]
+    cos_mid = math.cos(math.radians(mid_lat))
+
     for lm in parsed_osm.get("landmarks", []):
         if not _in_cam(lm["lat"], lm["lon"], pad=0.002):
             continue
+        if lm["kind"] == "peak":
+            near_summit = any(
+                math.hypot((lm["lat"] - slat) * 110540.0, (lm["lon"] - slon) * 111320.0 * cos_mid) < 80.0
+                for slat, slon in summit_pois
+            )
+            if near_summit:
+                continue
         ele_m = None
         if lm.get("ele"):
             try:

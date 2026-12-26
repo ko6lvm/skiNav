@@ -267,6 +267,15 @@ def _buffer_polyline_to_polygon(
         start_cap.append((clean[0][0] + math.cos(ang) * half_width_m, clean[0][1] + math.sin(ang) * half_width_m))
 
     ring_xy = left + end_cap + list(reversed(right)) + start_cap
+    # Ensure RFC-7946 CCW outer ring winding (signed area > 0)
+    signed = 0.0
+    rn = len(ring_xy)
+    for i in range(rn):
+        x0, y0 = ring_xy[i]
+        x1, y1 = ring_xy[(i + 1) % rn]
+        signed += x0 * y1 - x1 * y0
+    if signed < 0.0:
+        ring_xy.reverse()
     ring_ll = [proj.to_latlon(x, y) for x, y in ring_xy]
     coords = [[round(lo, 6), round(la, 6)] for la, lo in ring_ll]
     if coords and coords[0] != coords[-1]:
@@ -1020,6 +1029,8 @@ def build_resort_pack(
         is_area: bool,
         access_lift_id: str | None,
         description: str,
+        label_fraction: float = 0.5,
+        label_anchor: str = "left",
     ) -> None:
         if len(coords_latlon) < 2 or park_id in used_park_ids:
             return
@@ -1057,8 +1068,8 @@ def build_resort_pack(
                 }
             )
         else:
-            label_lat, label_lon = _interp_polyline_point(coords_latlon, 0.5)
-            zone_ring = _buffer_polyline_to_polygon(coords_latlon, half_width_m=15.0)
+            label_lat, label_lon = _interp_polyline_point(coords_latlon, label_fraction)
+            zone_ring = _buffer_polyline_to_polygon(coords_latlon, half_width_m=12.0)
             if len(zone_ring) >= 4:
                 park_features.append(
                     {
@@ -1081,7 +1092,7 @@ def build_resort_pack(
         park_features.append(
             {
                 "type": "Feature",
-                "properties": {**common_props, "kind": "label"},
+                "properties": {**common_props, "kind": "label", "labelAnchor": label_anchor},
                 "geometry": {
                     "type": "Point",
                     "coordinates": [round(label_lon, 6), round(label_lat, 6)],
@@ -1131,7 +1142,18 @@ def build_resort_pack(
             coords_latlon = [(float(pt[0]), float(pt[1])) for pt in cfg["coords"]]
 
         if coords_latlon and len(coords_latlon) >= 2:
-            _emit_terrain_park(p_id, p_name, p_short, p_diff, coords_latlon, is_area, p_lift, p_desc)
+            _emit_terrain_park(
+                p_id,
+                p_name,
+                p_short,
+                p_diff,
+                coords_latlon,
+                is_area,
+                p_lift,
+                p_desc,
+                label_fraction=float(cfg.get("labelFraction", 0.5)),
+                label_anchor=str(cfg.get("labelAnchor", "left")),
+            )
 
     for sp in osm_snow_parks:
         wid = int(sp["id"])

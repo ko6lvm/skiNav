@@ -72,10 +72,16 @@ class NavigationForegroundService : Service() {
                 val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Navigating Bear Valley"
                 val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "Acquiring GPS…"
                 val notif = buildNotification(title, subtitle)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-                } else {
-                    startForeground(NOTIF_ID, notif)
+                val started = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                    } else {
+                        startForeground(NOTIF_ID, notif)
+                    }
+                }
+                if (started.isFailure) {
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
                 currentIntervalMs = SKI_INTERVAL_MS
                 requestUpdates(currentIntervalMs)

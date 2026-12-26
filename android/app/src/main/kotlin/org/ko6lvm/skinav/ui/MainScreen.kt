@@ -25,12 +25,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.ko6lvm.skinav.core.nav.NavMotionState
 import org.ko6lvm.skinav.core.routing.ClosingWarningLevel
 import org.ko6lvm.skinav.core.routing.CrowdLevel
@@ -55,15 +59,22 @@ private enum class ActiveSheet {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(controller: AppController) {
+fun MainScreen(
+    controller: AppController,
+    onRequestLocationPermission: () -> Unit = {},
+) {
     val agy = LocalAgyPalette.current
-    val state by controller.state.collectAsState()
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val state by controller.state.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var pullDownExpanded by remember { mutableStateOf(false) }
     var fitRouteToken by remember { mutableIntStateOf(0) }
     var compassToken by remember { mutableIntStateOf(0) }
     var locateToken by remember { mutableIntStateOf(0) }
-    var liveBearingDeg by remember { mutableDoubleStateOf(205.0) }
+    var liveBearingDeg by remember { mutableDoubleStateOf(202.0) }
+    var topOverlayHeightDp by remember { mutableFloatStateOf(96f) }
+    var bottomOverlayHeightDp by remember { mutableFloatStateOf(92f) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -95,10 +106,10 @@ fun MainScreen(controller: AppController) {
     val openLifts = state.pack.graph.lifts.values.count { state.status.isLiftOpen(it.statusKey) }
     val totalLifts = state.pack.graph.lifts.size
 
-    val bottomPaddingDp = when {
-        isPreviewSheetVisible -> 300f
-        inspected != null && state.activeNav == null -> 210f
-        else -> 92f
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+        val lightIcons = if (state.activeNav != null) !effectiveMapDark else !agy.isDark
+        WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = lightIcons
     }
 
     Box(modifier = Modifier.fillMaxSize().background(agy.bgCanvas)) {
@@ -109,21 +120,22 @@ fun MainScreen(controller: AppController) {
             gpsFix = state.lastGpsFix,
             issueFlags = state.issueFlags,
             headingUp = state.headingUp,
+            isNavigating = state.activeNav != null,
             is3dView = state.is3dView,
             isDarkMap = effectiveMapDark,
             allowVillageSide = state.prefs.allowVillageSide,
-            topPaddingDp = if (state.activeNav != null) 185f else 96f,
-            bottomPaddingDp = bottomPaddingDp,
+            topPaddingDp = topOverlayHeightDp,
+            bottomPaddingDp = bottomOverlayHeightDp,
             fitRouteToken = fitRouteToken,
             compassToken = compassToken,
             locateToken = locateToken,
             onFeatureTap = { kind, id ->
-                if (!pullDownExpanded) {
+                if (!pullDownExpanded && !isPreviewSheetVisible) {
                     controller.inspectFeature(kind, id)
                 }
             },
             onBlankTap = {
-                if (!pullDownExpanded) {
+                if (!pullDownExpanded && !isPreviewSheetVisible) {
                     controller.dismissInspect()
                 }
             },
@@ -143,48 +155,14 @@ fun MainScreen(controller: AppController) {
             )
         }
 
-        // Right-edge AgyRemote map rail (Compass, 3D/2D, Fit/Loc)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(
-                    end = 12.dp,
-                    bottom = when {
-                        isPreviewSheetVisible -> 316.dp
-                        inspected != null && state.activeNav == null -> 216.dp
-                        else -> 88.dp
-                    },
-                ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            CompassButton(
-                bearingDeg = liveBearingDeg,
-                onClick = { compassToken++ },
-            )
-            AgyToggleTile(
-                label = if (state.is3dView) "3D" else "2D",
-                active = state.is3dView,
-                onClick = controller::toggle3dView,
-                modifier = Modifier.width(64.dp),
-                minHeight = 48.dp,
-            )
-            AgyButton(
-                label = if (activeRoute != null) "Fit" else "◎",
-                onClick = {
-                    if (activeRoute != null) fitRouteToken++ else locateToken++
-                },
-                modifier = Modifier.width(64.dp),
-                minHeight = 48.dp,
-            )
-        }
-
         val active = state.activeNav
         if (active != null) {
             ActiveNavTopCard(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .onGloballyPositioned { coords ->
+                        topOverlayHeightDp = with(density) { coords.size.height.toDp().value }
+                    }
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 activeStepTitle = active.currentStep.title,
@@ -210,7 +188,12 @@ fun MainScreen(controller: AppController) {
             AgyPullDownPanel(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (!pullDownExpanded) {
+                            topOverlayHeightDp = with(density) { coords.size.height.toDp().value }
+                        }
+                    },
                 expanded = pullDownExpanded,
                 onExpandedChange = { pullDownExpanded = it },
                 statusFreshness = state.status.freshness,
@@ -253,7 +236,10 @@ fun MainScreen(controller: AppController) {
                 border = BorderStroke(1.dp, agy.border),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        bottomOverlayHeightDp = with(density) { coords.size.height.toDp().value }
+                    },
             ) {
                 Column(modifier = Modifier.navigationBarsPadding()) {
                     Box(
@@ -264,7 +250,11 @@ fun MainScreen(controller: AppController) {
                     }
                     RoutePreviewSheet(
                         route = preview,
-                        onGo = { controller.startNavigation(preview, simulate = false) },
+                        onGo = {
+                            if (!controller.startNavigation(preview, simulate = false)) {
+                                onRequestLocationPermission()
+                            }
+                        },
                         onSimulate = { controller.startNavigation(preview, simulate = true) },
                         onCancel = controller::dismissPreview,
                     )
@@ -275,6 +265,20 @@ fun MainScreen(controller: AppController) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        bottomOverlayHeightDp = with(density) { coords.size.height.toDp().value }
+                    }
+                    .then(
+                        if (inspected != null && active == null) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -310,12 +314,40 @@ fun MainScreen(controller: AppController) {
             }
         }
 
+        // Right-edge AgyRemote map rail placed above bottom overlays using live measured height
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = (bottomOverlayHeightDp + 10f).dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            CompassButton(
+                bearingDeg = liveBearingDeg,
+                onClick = { compassToken++ },
+            )
+            AgyToggleTile(
+                label = if (state.is3dView) "3D" else "2D",
+                active = state.is3dView,
+                onClick = controller::toggle3dView,
+                modifier = Modifier.width(64.dp),
+                minHeight = 48.dp,
+            )
+            AgyButton(
+                label = if (activeRoute != null) "Fit" else "◎",
+                onClick = {
+                    if (activeRoute != null) fitRouteToken++ else locateToken++
+                },
+                modifier = Modifier.width(64.dp),
+                minHeight = 48.dp,
+            )
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = if (preview != null && active == null) 280.dp else 86.dp, start = 14.dp, end = 14.dp),
+                .padding(bottom = (bottomOverlayHeightDp + 8f).dp, start = 14.dp, end = 14.dp),
         )
     }
 
@@ -398,15 +430,27 @@ private fun CompassButton(
         border = BorderStroke(1.dp, agy.border),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = "↑",
-                color = agy.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.graphicsLayer {
                     rotationZ = (-bearingDeg).toFloat()
                 },
-            )
+            ) {
+                Text(
+                    text = "N",
+                    color = agy.accent,
+                    fontSize = 9.sp,
+                    lineHeight = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "↑",
+                    color = agy.textPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
     }
 }
@@ -887,20 +931,23 @@ private fun AgyBottomDock(
                 label = "Where to?",
                 onClick = onWhereTo,
                 primary = true,
-                modifier = Modifier.weight(1.3f),
+                modifier = Modifier.weight(1.15f),
                 minHeight = 48.dp,
+                horizontalPadding = 8.dp,
             )
             AgyButton(
                 label = "Lifts ($openLifts/$totalLifts)",
                 onClick = onLifts,
-                modifier = Modifier.weight(1.0f),
+                modifier = Modifier.weight(1.05f),
                 minHeight = 48.dp,
+                horizontalPadding = 8.dp,
             )
             AgyButton(
                 label = "Runs ($runCount)",
                 onClick = onRuns,
-                modifier = Modifier.weight(0.9f),
+                modifier = Modifier.weight(0.95f),
                 minHeight = 48.dp,
+                horizontalPadding = 8.dp,
             )
         }
     }

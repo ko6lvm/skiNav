@@ -188,6 +188,8 @@ def parse_osm_elements(
             else:
                 pistes.append({"id": wid, "tags": tags, "nodes": w_nodes})
         elif tags.get("landuse") == "winter_sports" and is_closed:
+            if tags.get("sport") == "cross_country_skiing" or tags.get("piste:type") == "snow_play":
+                continue
             resort_boundary_rings.append(coords)
         elif (tags.get("landuse") == "forest" or tags.get("natural") == "wood") and is_closed:
             forests.append(coords)
@@ -224,6 +226,8 @@ def parse_osm_elements(
         if not outer_ways:
             continue
         if tags.get("landuse") == "winter_sports":
+            if tags.get("sport") == "cross_country_skiing" or tags.get("piste:type") == "snow_play":
+                continue
             for chain in _stitch_way_chains(outer_ways):
                 if len(chain) >= 4:
                     if chain[0] != chain[-1]:

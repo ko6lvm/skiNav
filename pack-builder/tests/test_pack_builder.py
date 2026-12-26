@@ -12,9 +12,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pack_builder.dem import DemGrid, generate_contours_geojson, render_hillshade_png
-from pack_builder.graph import canon_slug, segment_intersection_params
+from pack_builder.graph import canon_slug, haversine_m, segment_intersection_params
 from pack_builder.osm import is_excluded_lifecycle
+from pack_builder.terrain_assets import _point_in_ring, _signed_area_m2, _trace_mask_polygons
 from pack_builder.validate import shortest_path, validate_pack
+from PIL import Image, ImageDraw
 
 PACK_DIR = ROOT.parent / "android" / "app" / "src" / "main" / "assets" / "packs" / "bear-valley"
 
@@ -50,6 +52,25 @@ class PackBuilderUnitTests(unittest.TestCase):
             self.assertTrue(png.is_file())
             self.assertGreater(png.stat().st_size, 100)
             self.assertEqual(meta["width"], 64)
+
+    def test_trace_mask_polygons_winding_and_holes(self) -> None:
+        img = Image.new("L", (120, 120), 0)
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([20, 20, 99, 99], fill=255)
+        draw.rectangle([50, 50, 69, 69], fill=0)
+        bbox = {"south": 38.46, "west": -120.07, "north": 38.50, "east": -120.03}
+        fc = _trace_mask_polygons(img, bbox, simplify_m=1.0, min_area_m2=100.0)
+        self.assertEqual(len(fc["features"]), 1)
+        rings = fc["features"][0]["geometry"]["coordinates"]
+        self.assertEqual(len(rings), 2)
+        mid_lat = 38.48
+        outer_area = _signed_area_m2([(p[0], p[1]) for p in rings[0][:-1]], mid_lat)
+        hole_area = _signed_area_m2([(p[0], p[1]) for p in rings[1][:-1]], mid_lat)
+        self.assertGreater(outer_area, 0.0)
+        self.assertLess(hole_area, 0.0)
+        ratio = outer_area / abs(hole_area)
+        self.assertGreater(ratio, 13.0)
+        self.assertLess(ratio, 19.0)
 
 
 class BearValleyPackIntegrationTests(unittest.TestCase):
@@ -119,11 +140,48 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             fc = json.loads((PACK_DIR / "map" / fname).read_text(encoding="utf-8"))
             self.assertGreater(len(fc["features"]), 0, f"Empty GeoJSON {fname}")
 
-        # Quantized z12-z14 DEM pyramid
+        # Quantized z12-z13 DEM pyramid matching style bounds & maxzoom
         dem_dir = PACK_DIR / "map" / "dem"
-        for z in ("12", "13", "14"):
+        for z in ("12", "13"):
             tiles = list((dem_dir / z).rglob("*.png"))
             self.assertGreater(len(tiles), 0, f"Missing DEM tiles for z{z}")
+        self.assertEqual(self.manifest["demPyramid"]["minZoom"], 12)
+        self.assertEqual(self.manifest["demPyramid"]["maxZoom"], 13)
+        expected_bounds = self.manifest["demPyramid"]["tileBounds"]
+
+        # Un-inverted landcover net area & alpine resort boundary containment checks
+        def fc_net_area_km2(path: Path) -> float:
+            fc = json.loads(path.read_text(encoding="utf-8"))
+            tot = 0.0
+            for feat in fc["features"]:
+                if feat["geometry"]["type"] != "Polygon":
+                    continue
+                for r in feat["geometry"]["coordinates"]:
+                    tot += _signed_area_m2([(p[0], p[1]) for p in r[:-1]], 38.485)
+            return tot / 1e6
+
+        forest_km2 = fc_net_area_km2(PACK_DIR / "map" / "forest_canopy.geojson")
+        self.assertGreater(forest_km2, 30.0, f"Forest canopy area too small ({forest_km2:.2f} km2)")
+
+        rock_fc = json.loads((PACK_DIR / "map" / "rock_cliffs.geojson").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(rock_fc["features"]), 25)
+
+        clearings_fc = json.loads((PACK_DIR / "map" / "piste_clearings.geojson").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(clearings_fc["features"]), 3)
+        self.assertGreater(fc_net_area_km2(PACK_DIR / "map" / "piste_clearings.geojson"), 0.4)
+
+        boundary_fc = json.loads((PACK_DIR / "map" / "resort_boundary.geojson").read_text(encoding="utf-8"))
+        oob = next(f for f in boundary_fc["features"] if f["properties"].get("kind") == "oob_mask")
+        inner_ring = [(p[0], p[1]) for p in oob["geometry"]["coordinates"][1][:-1]]
+        self.assertTrue(_point_in_ring(-120.04425, 38.49259, inner_ring), "Day Lodge must be inside resort boundary")
+
+        # Park label anchors & Rodeo/Kodiak separation
+        labels_by_short = {f["properties"]["shortName"]: f for f in label_feats}
+        for sn, feat in labels_by_short.items():
+            self.assertIn("labelAnchor", feat["properties"], f"Missing labelAnchor for {sn}")
+        rodeo_pt = labels_by_short["Rodeo"]["geometry"]["coordinates"]
+        kodiak_pt = labels_by_short["Kodiak"]["geometry"]["coordinates"]
+        self.assertGreater(haversine_m(rodeo_pt[1], rodeo_pt[0], kodiak_pt[1], kodiak_pt[0]), 40.0)
 
         # Offline MapLibre GL JS styles, sprites, and glyphs
         web_map = ROOT.parent / "android" / "app" / "src" / "main" / "assets" / "map"
@@ -134,6 +192,8 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
         for mode in ("light", "dark"):
             style = json.loads((web_map / f"style.{mode}.json").read_text(encoding="utf-8"))
             self.assertEqual(style["terrain"]["source"], "dem")
+            self.assertEqual(style["sources"]["dem"]["bounds"], expected_bounds)
+            self.assertEqual(style["sources"]["dem"]["maxzoom"], 13)
             self.assertIn("sky", style)
 
 

@@ -27,11 +27,11 @@
     "east": -120.036
   },
   "defaultCamera": {
-    "lat": 38.4900,
-    "lon": -120.0505,
-    "bearing": 205.0,
-    "zoom": 13.9,
-    "pitch3d": 48.0
+    "lat": 38.4892,
+    "lon": -120.0508,
+    "bearing": 202.0,
+    "zoom": 13.7,
+    "pitch3d": 46.0
   },
   "osmBbox": {
     "south": 38.45,
@@ -219,6 +219,8 @@
       "osmWayId": 1565059117,
       "difficulty": "green",
       "accessLiftId": "cub",
+      "labelFraction": 0.5,
+      "labelAnchor": "left",
       "description": "Progression terrain park off Cub chair"
     },
     {
@@ -230,6 +232,8 @@
       "sliceEnd": 0.85,
       "difficulty": "blue",
       "accessLiftId": "super-cub",
+      "labelFraction": 0.34,
+      "labelAnchor": "left",
       "description": "Main terrain park off Super Cub"
     },
     {
@@ -241,6 +245,8 @@
       "sliceEnd": 0.78,
       "difficulty": "green",
       "accessLiftId": "super-cub",
+      "labelFraction": 0.68,
+      "labelAnchor": "right",
       "description": "Progression features along Rodeo off Super Cub"
     }
   ],

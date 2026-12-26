@@ -86,6 +86,7 @@ def main() -> int:
 
     cam_bounds = overrides.get("cameraBounds", overrides["bbox"])
     ext_2km = _expand_bbox_m(cam_bounds, 2000.0)
+    ext_4km = _expand_bbox_m(cam_bounds, 4000.0)
 
     dem_meta, mosaic_dem = build_dem_pyramid(
         cam_bounds,
@@ -96,25 +97,34 @@ def main() -> int:
     )
     contours = generate_highres_contours(
         mosaic_dem,
-        clip_bounds=ext_2km,
+        clip_bounds=ext_4km,
         interval_ft=100,
         major_interval_ft=500,
     )
+    naip_bbox = ext_4km
     naip_img = fetch_naip_rgbnir(
-        ext_2km,
-        cache_dir / f"{args.resort}-naip-rgbnir.tif",
-        size=480,
+        ext_4km,
+        cache_dir / f"{args.resort}-naip-rgbnir-4km.tif",
+        size=560,
         refresh=args.refresh,
     )
+    if naip_img is None:
+        fallback_path = cache_dir / f"{args.resort}-naip-rgbnir.tif"
+        if fallback_path.is_file():
+            from PIL import Image
+
+            naip_img = Image.open(fallback_path).convert("RGBA")
+            naip_bbox = ext_2km
     forest_fc, rock_fc = vectorize_landcover(
-        ext_2km,
+        naip_bbox,
         mosaic_dem,
         naip_img,
         parsed,
         pack["geojson"]["trails"],
         pack["geojson"]["zones"],
         pack["geojson"]["parks"],
-        grid_size=280,
+        grid_size=340,
+        forest_simplify_m=10.5,
     )
     clearings_fc = build_piste_clearings(
         cam_bounds,
@@ -150,7 +160,13 @@ def main() -> int:
     # Emit shared sprites and dual-theme styles alongside web bundle
     web_map_dir = base_dir.parent / "android" / "app" / "src" / "main" / "assets" / "map"
     sprite_sizes = build_sprites(web_map_dir / "sprites")
-    style_sizes = build_styles(web_map_dir, pack_id=args.resort)
+    style_sizes = build_styles(
+        web_map_dir,
+        pack_id=args.resort,
+        dem_bounds=dem_meta["tileBounds"],
+        dem_minzoom=dem_meta["minZoom"],
+        dem_maxzoom=dem_meta["maxZoom"],
+    )
 
     if args.zip_out:
         zp = Path(args.zip_out).resolve()

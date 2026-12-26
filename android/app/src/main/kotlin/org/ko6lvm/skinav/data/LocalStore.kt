@@ -3,6 +3,7 @@ package org.ko6lvm.skinav.data
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import androidx.core.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import org.ko6lvm.skinav.core.feedback.MapIssueFlag
@@ -96,8 +97,20 @@ class LocalStore(private val context: Context) {
         prefs.edit().putString("manual_$bucket", obj.toString()).apply()
     }
 
+    private fun atomicWriteText(file: File, text: String) {
+        val af = AtomicFile(file)
+        val fos = af.startWrite()
+        try {
+            fos.write(text.toByteArray(Charsets.UTF_8))
+            af.finishWrite(fos)
+        } catch (t: Throwable) {
+            af.failWrite(fos)
+            throw t
+        }
+    }
+
     fun saveRemoteStatusJson(jsonStr: String) {
-        File(context.filesDir, "remote_status.json").writeText(jsonStr, Charsets.UTF_8)
+        atomicWriteText(File(context.filesDir, "remote_status.json"), jsonStr)
     }
 
     fun loadRemoteStatusSnapshot(): RemoteStatusSnapshot? {
@@ -142,7 +155,7 @@ class LocalStore(private val context: Context) {
                     .put("rerouteCount", r.rerouteCount)
             )
         }
-        File(context.filesDir, "navigated_runs.json").writeText(arr.toString(), Charsets.UTF_8)
+        atomicWriteText(File(context.filesDir, "navigated_runs.json"), arr.toString())
     }
 
     fun loadIssueFlags(): List<MapIssueFlag> {
@@ -152,7 +165,7 @@ class LocalStore(private val context: Context) {
     }
 
     fun saveIssueFlags(flags: List<MapIssueFlag>) {
-        File(context.filesDir, "issue_flags.json").writeText(MapIssueStore.toJson(flags), Charsets.UTF_8)
+        atomicWriteText(File(context.filesDir, "issue_flags.json"), MapIssueStore.toJson(flags))
     }
 
     fun shareIssueFlagsGeoJson(flags: List<MapIssueFlag>) {

@@ -7,14 +7,14 @@
   const snapshotMode = params.get('snapshot') === '1';
 
   const DEFAULT_CAMERA = {
-    center: [-120.0505, 38.4900],
-    bearing: 205,
-    zoom: 13.9,
-    pitch3d: 48,
+    center: [-120.0508, 38.4892],
+    bearing: 202,
+    zoom: 13.7,
+    pitch3d: 46,
   };
   const MAX_BOUNDS = [
-    [-120.080, 38.456],
-    [-120.026, 38.510],
+    [-120.078, 38.460],
+    [-120.028, 38.508],
   ];
   const TERRAIN_CFG = { source: 'dem', exaggeration: 1.35 };
 
@@ -36,8 +36,13 @@
   let currentFlagsGeoJson = emptyFc();
   let currentGpsFix = null;
   let currentHeadingUp = false;
-  let currentPadding = { top: 88, bottom: 88, left: 0, right: 0 };
+  let currentIsNavigating = false;
+  let hasNavZoomed = false;
+  let userPanPauseUntilMs = 0;
+  let currentPadding = { top: 88, bottom: 88, left: 0, right: 80 };
   let lastBearingPostMs = 0;
+  let themeSeq = 0;
+  let contextLostTimer = null;
 
   function emptyFc() {
     return { type: 'FeatureCollection', features: [] };
@@ -109,7 +114,7 @@
   }
 
   function applyStatusToMap() {
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !map.getStyle()) return;
     const trailsSrc = map.getSource('trails');
     if (trailsSrc && baseTrailsGeoJson) {
       trailsSrc.setData(cloneWithClosed(baseTrailsGeoJson, currentClosedTrails));
@@ -195,23 +200,25 @@
     ].filter((id) => Boolean(map.getLayer(id)));
     if (layers.length === 0) return;
 
-    const r = 18;
-    const bbox = [
-      [e.point.x - r, e.point.y - r],
-      [e.point.x + r, e.point.y + r],
-    ];
-    const hits = map.queryRenderedFeatures(bbox, { layers });
-    if (!hits || hits.length === 0) {
+    const queryAt = (radius) => {
+      const bbox = [
+        [e.point.x - radius, e.point.y - radius],
+        [e.point.x + radius, e.point.y + radius],
+      ];
+      return map.queryRenderedFeatures(bbox, { layers }) || [];
+    };
+    let hits = queryAt(4);
+    let feat = hits.find((h) => h.properties && h.properties.id);
+    if (!feat) {
+      hits = queryAt(18);
+      feat = hits.find((h) => h.properties && h.properties.id);
+    }
+    if (!feat) {
       postToNative({ type: 'mapBlankTap' });
       return;
     }
-    const feat = hits[0];
     const props = feat.properties || {};
     const id = props.id;
-    if (!id) {
-      postToNative({ type: 'mapBlankTap' });
-      return;
-    }
     const lid = feat.layer && feat.layer.id ? feat.layer.id : '';
     let kind = 'trail';
     if (lid.startsWith('pois-')) kind = 'poi';
@@ -234,7 +241,7 @@
       pitch: is3d ? DEFAULT_CAMERA.pitch3d : 0,
       minZoom: 12.6,
       maxZoom: 17.5,
-      maxPitch: 62,
+      maxPitch: 56,
       maxBounds: MAX_BOUNDS,
       attributionControl: false,
       pitchWithRotate: true,
@@ -246,7 +253,21 @@
     const canvas = map.getCanvas();
     canvas.addEventListener('webglcontextlost', (ev) => {
       ev.preventDefault();
-      postToNative({ type: 'contextLost' });
+      if (contextLostTimer) clearTimeout(contextLostTimer);
+      contextLostTimer = setTimeout(() => {
+        contextLostTimer = null;
+        postToNative({ type: 'contextLost' });
+      }, 1800);
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      if (contextLostTimer) {
+        clearTimeout(contextLostTimer);
+        contextLostTimer = null;
+      }
+    });
+
+    map.on('dragstart', () => {
+      userPanPauseUntilMs = Date.now() + 8000;
     });
 
     map.on('style.load', () => {
@@ -273,10 +294,12 @@
       const next = theme === 'light' ? 'light' : 'dark';
       if (next === currentTheme && map) return;
       currentTheme = next;
+      const seq = ++themeSeq;
       document.documentElement.style.background = currentTheme === 'dark' ? '#0B0B0C' : '#F3F7FB';
       document.body.style.background = currentTheme === 'dark' ? '#0B0B0C' : '#F3F7FB';
       if (!map) return;
       const style = await fetchStyle(currentTheme);
+      if (seq !== themeSeq || !map) return;
       if (!is3d) delete style.terrain;
       map.setStyle(style);
     },
@@ -303,22 +326,61 @@
         if (src) src.setData(currentRouteGeoJson);
       }
     },
-    fitRoute(bounds, padding) {
+    fitRoute(bounds, extraPadding) {
       if (!map || !bounds) return;
-      const pad = padding || currentPadding;
+      const container = map.getContainer();
+      const cw = container ? container.clientWidth : 400;
+      const ch = container ? container.clientHeight : 800;
+      const baseExtra = extraPadding || { top: 18, bottom: 18, left: 22, right: 22 };
+      // MapLibre fitBounds sums map.getPadding() + opts.padding; clamp safely so fitBounds never aborts.
+      const maxH = Math.max(80, Math.floor(ch * 0.78));
+      const maxW = Math.max(80, Math.floor(cw * 0.78));
+      let curPad = currentPadding;
+      let restorePad = false;
+      const curH = curPad.top + curPad.bottom;
+      const curW = curPad.left + curPad.right;
+      if (curH + baseExtra.top + baseExtra.bottom > maxH || curW + baseExtra.left + baseExtra.right > maxW) {
+        const sH = curH > 0 ? Math.min(1, (maxH - 36) / curH) : 1;
+        const sW = curW > 0 ? Math.min(1, (maxW - 36) / curW) : 1;
+        map.setPadding({
+          top: Math.max(0, Math.floor(curPad.top * sH)),
+          bottom: Math.max(0, Math.floor(curPad.bottom * sH)),
+          left: Math.max(0, Math.floor(curPad.left * sW)),
+          right: Math.max(0, Math.floor(curPad.right * sW)),
+        });
+        restorePad = true;
+      }
+      const effPad = map.getPadding();
+      const availH = Math.max(0, maxH - (effPad.top + effPad.bottom));
+      const availW = Math.max(0, maxW - (effPad.left + effPad.right));
+      const sumExtraH = (baseExtra.top || 0) + (baseExtra.bottom || 0);
+      const sumExtraW = (baseExtra.left || 0) + (baseExtra.right || 0);
+      const scaleH = sumExtraH > availH && sumExtraH > 0 ? availH / sumExtraH : 1;
+      const scaleW = sumExtraW > availW && sumExtraW > 0 ? availW / sumExtraW : 1;
+      const safeExtra = {
+        top: Math.max(0, Math.floor((baseExtra.top || 0) * scaleH)),
+        bottom: Math.max(0, Math.floor((baseExtra.bottom || 0) * scaleH)),
+        left: Math.max(0, Math.floor((baseExtra.left || 0) * scaleW)),
+        right: Math.max(0, Math.floor((baseExtra.right || 0) * scaleW)),
+      };
       map.fitBounds(
         [
           [bounds.west, bounds.south],
           [bounds.east, bounds.north],
         ],
         {
-          padding: pad,
-          pitch: is3d ? DEFAULT_CAMERA.pitch3d : 0,
+          padding: safeExtra,
+          pitch: is3d ? 40 : 0,
           bearing: map.getBearing(),
-          maxZoom: 16.5,
+          maxZoom: 16.2,
           duration: snapshotMode ? 0 : 550,
         },
       );
+      if (restorePad) {
+        map.once('moveend', () => {
+          if (map) map.setPadding(currentPadding);
+        });
+      }
     },
     setPadding(padding) {
       if (!padding) return;
@@ -330,19 +392,30 @@
       };
       if (map) map.setPadding(currentPadding);
     },
-    setGps(fix, headingUp) {
+    setGps(fix, headingUp, isNavigating) {
       currentGpsFix = fix || null;
       currentHeadingUp = Boolean(headingUp);
+      const nextNav = Boolean(isNavigating);
+      if (currentIsNavigating && !nextNav) {
+        hasNavZoomed = false;
+      }
+      currentIsNavigating = nextNav;
       if (!map) return;
       const src = map.getSource('gps-src');
       if (src) src.setData(buildGpsFc(currentGpsFix));
-      if (currentHeadingUp && currentGpsFix) {
-        const bearing = currentGpsFix.speedMps > 1.2 ? currentGpsFix.bearingDeg : map.getBearing();
-        map.easeTo({
+      if (currentGpsFix && Date.now() >= userPanPauseUntilMs && (currentIsNavigating || currentHeadingUp)) {
+        const opts = {
           center: [currentGpsFix.lon, currentGpsFix.lat],
-          bearing,
           duration: snapshotMode ? 0 : 350,
-        });
+        };
+        if (currentIsNavigating && !hasNavZoomed) {
+          opts.zoom = Math.max(map.getZoom(), 15.3);
+          hasNavZoomed = true;
+        }
+        if (currentHeadingUp && currentGpsFix.speedMps > 1.2) {
+          opts.bearing = currentGpsFix.bearingDeg;
+        }
+        map.easeTo(opts);
       }
     },
     setFlags(flagsGeoJson) {
@@ -370,6 +443,7 @@
     },
     locateGps() {
       if (!map) return;
+      userPanPauseUntilMs = 0;
       if (currentGpsFix) {
         map.easeTo({
           center: [currentGpsFix.lon, currentGpsFix.lat],
@@ -409,6 +483,7 @@
         zoom: map.getZoom(),
         pitch: map.getPitch(),
         bearing: map.getBearing(),
+        padding: map.getPadding(),
         parkLayers: map.queryRenderedFeatures({ layers: ['parks-labels-layer'] }).map((f) => f.properties.shortName),
       };
     },

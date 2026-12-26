@@ -8,10 +8,20 @@ from pathlib import Path
 from typing import Any
 
 
-def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
+DEFAULT_DEM_BOUNDS = [-120.146484, 38.410558, -119.970703, 38.582526]
+
+
+def _make_style(
+    mode: str,
+    pack_id: str = "bear-valley",
+    dem_bounds: list[float] | None = None,
+    dem_minzoom: int = 12,
+    dem_maxzoom: int = 13,
+) -> dict[str, Any]:
     is_dark = mode == "dark"
     p = f"/assets/packs/{pack_id}/map"
     empty_fc = {"type": "FeatureCollection", "features": []}
+    eff_bounds = dem_bounds if dem_bounds is not None else list(DEFAULT_DEM_BOUNDS)
 
     if is_dark:
         pal = {
@@ -19,7 +29,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
             "sky": "#0E1117",
             "horizon": "#171E2B",
             "fog": "#121822",
-            "forest": "#1B3025",
+            "forest": "#183629",
             "clearing": "#2E394A",
             "bowl": "#273447",
             "rock": "#3A3F4B",
@@ -47,7 +57,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
             "blue": "#60A5FA",
             "blue_casing": "#0B0B0C",
             "black": "#0B0B0C",
-            "black_casing": "#E2E8F0",
+            "black_casing": "#CBD5E1",
             "double_black": "#F87171",
             "double_black_casing": "#1A0909",
             "closed_trail": "#64748B",
@@ -186,10 +196,10 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
             "dem": {
                 "type": "raster-dem",
                 "tiles": [f"{p}/dem/{{z}}/{{x}}/{{y}}.png"],
-                "bounds": [-120.102539, 38.444985, -119.992676, 38.530979],
+                "bounds": eff_bounds,
                 "tileSize": 256,
-                "minzoom": 12,
-                "maxzoom": 14,
+                "minzoom": dem_minzoom,
+                "maxzoom": dem_maxzoom,
                 "encoding": "terrarium",
             },
             "forest": {"type": "geojson", "data": f"{p}/forest_canopy.geojson"},
@@ -278,33 +288,65 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "paint": {"fill-color": pal["parking"], "fill-outline-color": pal["parking_edge"], "fill-opacity": 0.95},
             },
             {
-                "id": "roads-casing",
+                "id": "roads-major-casing",
                 "type": "line",
                 "source": "context",
-                "filter": ["==", ["get", "kind"], "road"],
+                "filter": ["all", ["==", ["get", "kind"], "road"], ["in", ["get", "highway"], ["literal", ["primary", "secondary", "tertiary"]]]],
                 "layout": {"line-cap": "round", "line-join": "round"},
                 "paint": {
                     "line-color": pal["road_edge"],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 2.2, 16, 6.5],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 3.0, 16, 8.0],
                 },
             },
             {
-                "id": "roads-line",
+                "id": "roads-major-line",
                 "type": "line",
                 "source": "context",
-                "filter": ["==", ["get", "kind"], "road"],
+                "filter": ["all", ["==", ["get", "kind"], "road"], ["in", ["get", "highway"], ["literal", ["primary", "secondary", "tertiary"]]]],
                 "layout": {"line-cap": "round", "line-join": "round"},
                 "paint": {
                     "line-color": pal["road"],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1.3, 16, 4.8],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1.9, 16, 6.0],
                 },
             },
             {
-                "id": "buildings-fill",
+                "id": "roads-minor-casing",
+                "type": "line",
+                "source": "context",
+                "minzoom": 14.2,
+                "filter": ["all", ["==", ["get", "kind"], "road"], ["!", ["in", ["get", "highway"], ["literal", ["primary", "secondary", "tertiary"]]]]],
+                "layout": {"line-cap": "round", "line-join": "round"},
+                "paint": {
+                    "line-color": pal["road_edge"],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 14.2, 1.8, 16, 4.6],
+                },
+            },
+            {
+                "id": "roads-minor-line",
+                "type": "line",
+                "source": "context",
+                "minzoom": 14.2,
+                "filter": ["all", ["==", ["get", "kind"], "road"], ["!", ["in", ["get", "highway"], ["literal", ["primary", "secondary", "tertiary"]]]]],
+                "layout": {"line-cap": "round", "line-join": "round"},
+                "paint": {
+                    "line-color": pal["road"],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 14.2, 1.0, 16, 3.2],
+                },
+            },
+            {
+                "id": "buildings-lodge",
                 "type": "fill",
                 "source": "context",
-                "filter": ["==", ["get", "kind"], "building"],
-                "paint": {"fill-color": pal["building"], "fill-outline-color": pal["building_edge"], "fill-opacity": 0.92},
+                "filter": ["all", ["==", ["get", "kind"], "building"], ["==", ["get", "isLodge"], True]],
+                "paint": {"fill-color": pal["building"], "fill-outline-color": pal["building_edge"], "fill-opacity": 0.94},
+            },
+            {
+                "id": "buildings-village",
+                "type": "fill",
+                "source": "context",
+                "minzoom": 14.6,
+                "filter": ["all", ["==", ["get", "kind"], "building"], ["!=", ["get", "isLodge"], True]],
+                "paint": {"fill-color": pal["building"], "fill-outline-color": pal["building_edge"], "fill-opacity": 0.85},
             },
             {
                 "id": "resort-boundary-line",
@@ -338,11 +380,11 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "contours-labels",
                 "type": "symbol",
                 "source": "contours",
-                "minzoom": 14.3,
+                "minzoom": 13.8,
                 "filter": ["==", ["get", "major"], True],
                 "layout": {
                     "symbol-placement": "line",
-                    "symbol-spacing": 420,
+                    "symbol-spacing": 320,
                     "text-field": ["get", "label"],
                     "text-font": ["Noto Sans Regular"],
                     "text-size": 10,
@@ -369,7 +411,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "layout": {"line-cap": "round", "line-join": "round"},
                 "paint": {
                     "line-color": pal["park_edge"],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1.5, 16, 2.8],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1.2, 16, 2.4],
                     "line-opacity": 0.92,
                 },
             },
@@ -408,8 +450,8 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "layout": {"line-cap": "round", "line-join": "round"},
                 "paint": {
                     "line-color": diff_casing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 12.6, 3.2, 14.5, 4.6, 17, 6.8],
-                    "line-opacity": ["case", ["boolean", ["get", "isClosed"], False], 0.30, 0.96],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 12.6, 2.8, 14.5, 4.4, 17, 6.6],
+                    "line-opacity": ["case", ["boolean", ["get", "isClosed"], False], 0.30, 0.94],
                 },
             },
             {
@@ -494,7 +536,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "route-ski-casing",
                 "type": "line",
                 "source": "route-src",
-                "filter": ["==", ["get", "isLift"], False],
+                "filter": ["all", ["!=", ["get", "kind"], "endpoint"], ["==", ["get", "isLift"], False]],
                 "layout": {"line-cap": "round", "line-join": "round", "line-sort-key": 10},
                 "paint": {"line-color": pal["route_ski_casing"], "line-width": 10.0},
             },
@@ -502,7 +544,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "route-ski-line",
                 "type": "line",
                 "source": "route-src",
-                "filter": ["==", ["get", "isLift"], False],
+                "filter": ["all", ["!=", ["get", "kind"], "endpoint"], ["==", ["get", "isLift"], False]],
                 "layout": {"line-cap": "round", "line-join": "round", "line-sort-key": 11},
                 "paint": {"line-color": pal["route_ski"], "line-width": 5.8},
             },
@@ -510,7 +552,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "route-ski-chevrons",
                 "type": "symbol",
                 "source": "route-src",
-                "filter": ["==", ["get", "isLift"], False],
+                "filter": ["all", ["!=", ["get", "kind"], "endpoint"], ["==", ["get", "isLift"], False]],
                 "layout": {
                     "symbol-placement": "line",
                     "symbol-spacing": 90,
@@ -525,7 +567,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "route-lift-casing",
                 "type": "line",
                 "source": "route-src",
-                "filter": ["==", ["get", "isLift"], True],
+                "filter": ["all", ["!=", ["get", "kind"], "endpoint"], ["==", ["get", "isLift"], True]],
                 "layout": {"line-cap": "round", "line-join": "round", "line-sort-key": 20},
                 "paint": {"line-color": pal["route_lift_casing"], "line-width": 10.6},
             },
@@ -533,7 +575,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "route-lift-line",
                 "type": "line",
                 "source": "route-src",
-                "filter": ["==", ["get", "isLift"], True],
+                "filter": ["all", ["!=", ["get", "kind"], "endpoint"], ["==", ["get", "isLift"], True]],
                 "layout": {"line-cap": "round", "line-join": "round", "line-sort-key": 21},
                 "paint": {"line-color": pal["route_lift"], "line-width": 6.2},
             },
@@ -541,7 +583,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 "id": "route-lift-chevrons",
                 "type": "symbol",
                 "source": "route-src",
-                "filter": ["==", ["get", "isLift"], True],
+                "filter": ["all", ["!=", ["get", "kind"], "endpoint"], ["==", ["get", "isLift"], True]],
                 "layout": {
                     "symbol-placement": "line",
                     "symbol-spacing": 78,
@@ -550,6 +592,18 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                     "icon-rotation-alignment": "map",
                     "icon-allow-overlap": True,
                     "icon-ignore-placement": True,
+                },
+            },
+            {
+                "id": "route-endpoints-layer",
+                "type": "circle",
+                "source": "route-src",
+                "filter": ["==", ["get", "kind"], "endpoint"],
+                "paint": {
+                    "circle-radius": ["match", ["get", "role"], "end", 7.5, 6.5],
+                    "circle-color": ["match", ["get", "role"], "start", pal["green"], pal["route_ski"]],
+                    "circle-stroke-color": "#FFFFFF",
+                    "circle-stroke-width": 2.5,
                 },
             },
             # Subtle alpine zone titles
@@ -596,11 +650,38 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                 },
             },
             {
+                "id": "trails-diff-shields",
+                "type": "symbol",
+                "source": "trails",
+                "minzoom": 14.5,
+                "filter": ["==", ["get", "isVillageSide"], False],
+                "layout": {
+                    "symbol-placement": "line",
+                    "symbol-spacing": 280,
+                    "icon-image": [
+                        "match", ["get", "difficulty"],
+                        "green", "diff-green",
+                        "blue", "diff-blue",
+                        "black", pal["diff_black_icon"],
+                        "double_black", "diff-double-black",
+                        "diff-blue",
+                    ],
+                    "icon-size": 0.72,
+                    "icon-allow-overlap": False,
+                    "icon-ignore-placement": False,
+                    "symbol-sort-key": 35,
+                },
+            },
+            {
                 "id": "trails-labels-all",
                 "type": "symbol",
                 "source": "trails",
                 "minzoom": 14.9,
-                "filter": ["any", ["==", ["get", "labelRank"], 2], ["==", ["get", "isVillageSide"], True]],
+                "filter": [
+                    "all",
+                    ["!=", ["get", "id"], "lift-line-mokelumne-express"],
+                    ["any", ["==", ["get", "labelRank"], 2], ["==", ["get", "isVillageSide"], True]],
+                ],
                 "layout": {
                     "symbol-placement": "line",
                     "symbol-spacing": 220,
@@ -662,7 +743,7 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                     "text-halo-width": 1.6,
                 },
             },
-            # Terrain Park icons + variable-anchor short labels (Cub, Kodiak, Rodeo all visible!)
+            # Terrain Park icons + fixed per-park anchor labels (no crossover!)
             {
                 "id": "parks-labels-layer",
                 "type": "symbol",
@@ -672,12 +753,16 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
                     "icon-image": "park-badge",
                     "icon-size": 0.92,
                     "icon-allow-overlap": True,
-                    "icon-ignore-placement": True,
+                    "icon-ignore-placement": False,
                     "text-field": ["get", "shortName"],
                     "text-font": ["Noto Sans Medium"],
                     "text-size": 11.5,
-                    "text-variable-anchor": ["left", "right", "top", "bottom"],
-                    "text-radial-offset": 1.05,
+                    "text-anchor": ["coalesce", ["get", "labelAnchor"], "left"],
+                    "text-offset": [
+                        "match", ["get", "labelAnchor"],
+                        "right", ["literal", [-1.15, 0]],
+                        ["literal", [1.15, 0]],
+                    ],
                     "text-justify": "auto",
                     "text-allow-overlap": False,
                     "text-optional": False,
@@ -763,11 +848,23 @@ def _make_style(mode: str, pack_id: str = "bear-valley") -> dict[str, Any]:
     }
 
 
-def build_styles(out_dir: Path, pack_id: str = "bear-valley") -> dict[str, int]:
+def build_styles(
+    out_dir: Path,
+    pack_id: str = "bear-valley",
+    dem_bounds: list[float] | None = None,
+    dem_minzoom: int = 12,
+    dem_maxzoom: int = 13,
+) -> dict[str, int]:
     out_dir.mkdir(parents=True, exist_ok=True)
     sizes: dict[str, int] = {}
     for mode in ("light", "dark"):
-        style = _make_style(mode, pack_id=pack_id)
+        style = _make_style(
+            mode,
+            pack_id=pack_id,
+            dem_bounds=dem_bounds,
+            dem_minzoom=dem_minzoom,
+            dem_maxzoom=dem_maxzoom,
+        )
         path = out_dir / f"style.{mode}.json"
         path.write_text(json.dumps(style, indent=2), encoding="utf-8")
         sizes[path.name] = path.stat().st_size

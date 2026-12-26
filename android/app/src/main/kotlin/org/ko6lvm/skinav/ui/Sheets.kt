@@ -331,7 +331,7 @@ fun DestinationPickerSheet(
                                 Column(Modifier.weight(1f)) {
                                     Text(lift.name, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
                                     Text(
-                                        "${lift.type.label} · ${lift.verticalM.roundToInt()} m vert",
+                                        "${lift.type.label} · ${(lift.verticalM * 3.28084).roundToInt()} ft vert",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = agy.textSecondary,
                                     )

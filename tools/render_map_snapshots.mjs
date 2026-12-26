@@ -139,6 +139,21 @@ function buildSampleRoute() {
     }
   }
   flushSki();
+  if (pathEdges.length > 0) {
+    const startPt = pathEdges[0].coords[0];
+    const lastEdge = pathEdges[pathEdges.length - 1];
+    const endPt = lastEdge.coords[lastEdge.coords.length - 1];
+    features.push({
+      type: 'Feature',
+      properties: { kind: 'endpoint', role: 'start' },
+      geometry: { type: 'Point', coordinates: [startPt[1], startPt[0]] },
+    });
+    features.push({
+      type: 'Feature',
+      properties: { kind: 'endpoint', role: 'end' },
+      geometry: { type: 'Point', coordinates: [endPt[1], endPt[0]] },
+    });
+  }
   return {
     geoJson: { type: 'FeatureCollection', features },
     bounds: {
@@ -212,8 +227,9 @@ async function main() {
     await page.screenshot({ path: path.join(outDir, '01-launch-3d-dusk.png') });
     console.log('Saved 01-launch-3d-dusk.png', JSON.stringify(info1));
 
-    // 2. Launch 3D Day
+    // 2. Launch 3D Day (also verify status persists across setTheme reload)
     await page.evaluate(async () => {
+      window.SkiNavMap.setStatus(['marmot'], ['grizzly'], false);
       await window.SkiNavMap.setTheme('light');
       await window.SkiNavMap.waitIdle();
     });
@@ -241,28 +257,40 @@ async function main() {
     });
     await page.waitForTimeout(350);
     const info4 = await page.evaluate(() => window.SkiNavMap.getDebugInfo());
+    const renderedParks = new Set((info4 && info4.parkLayers) || []);
+    for (const needed of ['Cub', 'Kodiak', 'Rodeo']) {
+      if (!renderedParks.has(needed)) {
+        throw new Error(`Expected park label "${needed}" in 04-parks-frontside-day.png, got: ${JSON.stringify([...renderedParks])}`);
+      }
+    }
     await page.screenshot({ path: path.join(outDir, '04-parks-frontside-day.png') });
     console.log('Saved 04-parks-frontside-day.png', JSON.stringify(info4));
 
-    // 5. Active Route Dusk (Polar Express red lift leg + Iris ski legs + bottom-sheet padding)
-    await page.evaluate(async (r) => {
+    // 5. Active Route Dusk (Polar Express red lift leg + Iris ski legs + exact Android CSS-px padding)
+    const info5 = await page.evaluate(async (r) => {
       await window.SkiNavMap.setTheme('dark');
       await window.SkiNavMap.waitIdle();
+      window.SkiNavMap.setPadding({ top: 96, bottom: 320, left: 0, right: 80 });
       window.SkiNavMap.setRoute(r.geoJson);
-      window.SkiNavMap.fitRoute(r.bounds, { top: 145, bottom: 320, left: 36, right: 36 });
+      window.SkiNavMap.fitRoute(r.bounds);
       await window.SkiNavMap.waitIdle();
+      return window.SkiNavMap.getDebugInfo();
     }, sampleRoute);
+    if (!info5 || info5.zoom < 13.4) {
+      throw new Error(`Expected fitRoute zoom >= 13.4 in 05-active-route-dusk.png, got: ${JSON.stringify(info5)}`);
+    }
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(outDir, '05-active-route-dusk.png') });
-    console.log('Saved 05-active-route-dusk.png');
+    console.log('Saved 05-active-route-dusk.png', JSON.stringify(info5));
 
     // 6. Overhead 2D Day (pitch=0)
     await page.evaluate(async () => {
       window.SkiNavMap.setRoute({ type: 'FeatureCollection', features: [] });
+      window.SkiNavMap.setPadding({ top: 96, bottom: 92, left: 0, right: 80 });
       await window.SkiNavMap.setTheme('light');
       await window.SkiNavMap.waitIdle();
       window.SkiNavMap.set3d(false);
-      window.SkiNavMap.setCamera({ center: [-120.0505, 38.4900], zoom: 13.8, pitch: 0, bearing: 205 });
+      window.SkiNavMap.setCamera({ center: [-120.0508, 38.4892], zoom: 13.65, pitch: 0, bearing: 202 });
       await window.SkiNavMap.waitIdle();
     });
     await page.waitForTimeout(350);

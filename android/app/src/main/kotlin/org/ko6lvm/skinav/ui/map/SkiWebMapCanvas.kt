@@ -2,6 +2,7 @@ package org.ko6lvm.skinav.ui.map
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.util.Log
 import android.view.MotionEvent
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -31,9 +31,11 @@ import org.ko6lvm.skinav.core.routing.SkiRoute
 import org.ko6lvm.skinav.core.status.MergedStatus
 import org.ko6lvm.skinav.data.LoadedResortPack
 import java.io.ByteArrayInputStream
+import kotlin.math.roundToInt
 
 private const val ASSET_HOST = "appassets.androidplatform.net"
 private const val ASSET_ORIGIN = "https://$ASSET_HOST"
+private const val RIGHT_RAIL_PADDING_CSS_PX = 80
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
@@ -44,6 +46,7 @@ fun SkiWebMapCanvas(
     gpsFix: GpsFix?,
     issueFlags: List<MapIssueFlag>,
     headingUp: Boolean,
+    isNavigating: Boolean,
     is3dView: Boolean,
     isDarkMap: Boolean,
     allowVillageSide: Boolean,
@@ -57,12 +60,14 @@ fun SkiWebMapCanvas(
     onCameraBearing: (Double) -> Unit,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current.density
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var reloadEpoch by remember { mutableIntStateOf(0) }
     var mapReady by remember(reloadEpoch) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isResumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    var lastHandledCompass by remember { mutableIntStateOf(0) }
+    var lastHandledLocate by remember { mutableIntStateOf(0) }
 
     val latestOnTap by rememberUpdatedState(onFeatureTap)
     val latestOnBlankTap by rememberUpdatedState(onBlankTap)
@@ -100,13 +105,14 @@ fun SkiWebMapCanvas(
         evalJs("window.SkiNavMap && window.SkiNavMap.setRoute($gj);")
     }
 
-    LaunchedEffect(mapReady, topPaddingDp, bottomPaddingDp, density) {
+    LaunchedEffect(mapReady, topPaddingDp, bottomPaddingDp) {
         if (!mapReady) return@LaunchedEffect
+        // MapLibre CSS px == Android dp under viewport initial-scale=1 (never multiply by density)
         val pad = JSONObject()
-            .put("top", (topPaddingDp * density).toInt())
-            .put("bottom", (bottomPaddingDp * density).toInt())
+            .put("top", topPaddingDp.roundToInt().coerceAtLeast(0))
+            .put("bottom", bottomPaddingDp.roundToInt().coerceAtLeast(0))
             .put("left", 0)
-            .put("right", 0)
+            .put("right", RIGHT_RAIL_PADDING_CSS_PX)
         evalJs("window.SkiNavMap && window.SkiNavMap.setPadding($pad);")
     }
 
@@ -118,27 +124,28 @@ fun SkiWebMapCanvas(
             .put("west", gb.west)
             .put("north", gb.north)
             .put("east", gb.east)
-        val pad = JSONObject()
-            .put("top", (topPaddingDp * density).toInt())
-            .put("bottom", (bottomPaddingDp * density).toInt())
-            .put("left", (32f * density).toInt())
-            .put("right", (32f * density).toInt())
-        evalJs("window.SkiNavMap && window.SkiNavMap.fitRoute($bounds, $pad);")
+        // Small breathing margin only; currentPadding is already set via setPadding()
+        val extraPad = JSONObject()
+            .put("top", 18)
+            .put("bottom", 18)
+            .put("left", 22)
+            .put("right", 22)
+        evalJs("window.SkiNavMap && window.SkiNavMap.fitRoute($bounds, $extraPad);")
     }
 
-    LaunchedEffect(mapReady, gpsFix, headingUp) {
-        if (!mapReady) return@LaunchedEffect
+    LaunchedEffect(mapReady, isResumed, gpsFix, headingUp, isNavigating) {
+        if (!mapReady || !isResumed) return@LaunchedEffect
         val gpsJson = if (gpsFix == null) {
             "null"
         } else {
             JSONObject()
-                .put("lat", gpsFix.lat)
-                .put("lon", gpsFix.lon)
-                .put("bearingDeg", gpsFix.bearingDeg)
-                .put("speedMps", gpsFix.speedMps)
+                .put("lat", gpsFix.lat.takeIf { it.isFinite() } ?: 0.0)
+                .put("lon", gpsFix.lon.takeIf { it.isFinite() } ?: 0.0)
+                .put("bearingDeg", gpsFix.bearingDeg.takeIf { it.isFinite() } ?: 0.0)
+                .put("speedMps", gpsFix.speedMps.takeIf { it.isFinite() } ?: 0.0)
                 .toString()
         }
-        evalJs("window.SkiNavMap && window.SkiNavMap.setGps($gpsJson, $headingUp);")
+        evalJs("window.SkiNavMap && window.SkiNavMap.setGps($gpsJson, $headingUp, $isNavigating);")
     }
 
     LaunchedEffect(mapReady, issueFlags) {
@@ -147,12 +154,14 @@ fun SkiWebMapCanvas(
     }
 
     LaunchedEffect(mapReady, compassToken) {
-        if (!mapReady || compassToken == 0) return@LaunchedEffect
+        if (!mapReady || compassToken <= lastHandledCompass) return@LaunchedEffect
+        lastHandledCompass = compassToken
         evalJs("window.SkiNavMap && window.SkiNavMap.resetBearing();")
     }
 
     LaunchedEffect(mapReady, locateToken) {
-        if (!mapReady || locateToken == 0) return@LaunchedEffect
+        if (!mapReady || locateToken <= lastHandledLocate) return@LaunchedEffect
+        lastHandledLocate = locateToken
         evalJs("window.SkiNavMap && window.SkiNavMap.locateGps();")
     }
 
@@ -165,8 +174,10 @@ fun SkiWebMapCanvas(
                 Lifecycle.Event.ON_RESUME -> {
                     wv.onResume()
                     wv.resumeTimers()
+                    isResumed = true
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    isResumed = false
                     wv.onPause()
                     wv.pauseTimers()
                 }
@@ -176,6 +187,7 @@ fun SkiWebMapCanvas(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            wv?.resumeTimers()
         }
     }
 
@@ -233,9 +245,19 @@ fun SkiWebMapCanvas(
                                 }
                             }
                         }
+                    } else {
+                        Log.e("SkiWebMapCanvas", "WEB_MESSAGE_LISTENER unsupported on this WebView")
                     }
 
                     webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): Boolean {
+                            val uri = request.url
+                            return uri.scheme != "https" || uri.host != ASSET_HOST
+                        }
+
                         override fun shouldInterceptRequest(
                             view: WebView,
                             request: WebResourceRequest,
@@ -250,6 +272,9 @@ fun SkiWebMapCanvas(
                                 WebResourceResponse(
                                     mime,
                                     if (mime.startsWith("text/") || mime == "application/json" || mime == "application/javascript") "UTF-8" else null,
+                                    200,
+                                    "OK",
+                                    res.responseHeaders,
                                     res.data,
                                 )
                             } else {
@@ -269,6 +294,10 @@ fun SkiWebMapCanvas(
                         }
                     }
 
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        onResume()
+                        resumeTimers()
+                    }
                     val initialUrl = "$ASSET_ORIGIN/assets/map/index.html?theme=$themeStr&is3d=${if (is3dView) "1" else "0"}"
                     loadUrl(initialUrl)
                     webViewRef = this
@@ -331,6 +360,22 @@ private fun buildRouteGeoJson(graph: ResortGraph, route: SkiRoute?): String {
                         "geometry",
                         JSONObject().put("type", "LineString").put("coordinates", coords),
                     ),
+            )
+        }
+        if (route.polyline.size >= 2) {
+            val start = route.polyline.first()
+            val end = route.polyline.last()
+            features.put(
+                JSONObject()
+                    .put("type", "Feature")
+                    .put("properties", JSONObject().put("kind", "endpoint").put("role", "start"))
+                    .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(start.lon).put(start.lat))),
+            )
+            features.put(
+                JSONObject()
+                    .put("type", "Feature")
+                    .put("properties", JSONObject().put("kind", "endpoint").put("role", "end"))
+                    .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(end.lon).put(end.lat))),
             )
         }
     }

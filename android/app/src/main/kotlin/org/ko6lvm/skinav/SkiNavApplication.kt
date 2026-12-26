@@ -4,8 +4,11 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import org.ko6lvm.skinav.state.AppController
 
 class SkiNavApplication : Application() {
+    val controller: AppController by lazy { AppController(applicationContext) }
+
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()

@@ -1,6 +1,9 @@
 package org.ko6lvm.skinav.state
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -267,7 +270,15 @@ class AppController(private val appContext: Context) {
         _state.update { it.copy(previewRoute = null) }
     }
 
-    fun startNavigation(route: SkiRoute, simulate: Boolean = false) {
+    fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun startNavigation(route: SkiRoute, simulate: Boolean = false): Boolean {
+        if (!simulate && !hasLocationPermission()) {
+            _state.update { it.copy(snackbarMessage = "Grant location permission to start navigation") }
+            return false
+        }
         stopSimulation()
         val now = System.currentTimeMillis()
         engine.start(route, now)
@@ -296,6 +307,7 @@ class AppController(private val appContext: Context) {
                 initialUpdate.currentStep.subtitle,
             )
         }
+        return true
     }
 
     fun stopNavigation() {
