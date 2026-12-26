@@ -4,23 +4,44 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.util.Log
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.webkit.ServiceWorkerClientCompat
+import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import org.ko6lvm.skinav.core.feedback.MapIssueFlag
@@ -30,6 +51,8 @@ import org.ko6lvm.skinav.core.routing.RouteGeometry
 import org.ko6lvm.skinav.core.routing.SkiRoute
 import org.ko6lvm.skinav.core.status.MergedStatus
 import org.ko6lvm.skinav.data.LoadedResortPack
+import org.ko6lvm.skinav.ui.components.AgyButton
+import org.ko6lvm.skinav.ui.theme.LocalAgyPalette
 import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
 
@@ -61,13 +84,27 @@ fun SkiWebMapCanvas(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val agy = LocalAgyPalette.current
 
     var reloadEpoch by remember { mutableIntStateOf(0) }
     var mapReady by remember(reloadEpoch) { mutableStateOf(false) }
+    var mapError by remember(reloadEpoch) { mutableStateOf<String?>(null) }
+    var showLoadingFallback by remember(reloadEpoch) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isResumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var lastHandledCompass by remember { mutableIntStateOf(0) }
     var lastHandledLocate by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadEpoch, mapReady) {
+        if (mapReady) {
+            showLoadingFallback = false
+            return@LaunchedEffect
+        }
+        delay(3500L)
+        if (!mapReady) {
+            showLoadingFallback = true
+        }
+    }
 
     val latestOnTap by rememberUpdatedState(onFeatureTap)
     val latestOnBlankTap by rememberUpdatedState(onBlankTap)
@@ -191,127 +228,260 @@ fun SkiWebMapCanvas(
         }
     }
 
-    key(reloadEpoch) {
-        val assetLoader = remember(context) {
-            WebViewAssetLoader.Builder()
-                .setDomain(ASSET_HOST)
-                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
-                .build()
-        }
+    Box(modifier = Modifier.fillMaxSize()) {
+        key(reloadEpoch) {
+            val assetLoader = remember(context) {
+                WebViewAssetLoader.Builder()
+                    .setDomain(ASSET_HOST)
+                    .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                    .build()
+            }
 
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(if (isDarkMap) 0xFF0B0B0C.toInt() else 0xFFF3F7FB.toInt())
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = false
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        blockNetworkLoads = true
-                        cacheMode = WebSettings.LOAD_NO_CACHE
-                        setSupportZoom(false)
-                        builtInZoomControls = false
-                        displayZoomControls = false
-                    }
-                    isLongClickable = false
-                    setOnLongClickListener { true }
-                    setOnTouchListener { v, ev ->
-                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
+            LaunchedEffect(assetLoader) {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+                    runCatching {
+                        val sw = ServiceWorkerControllerCompat.getInstance()
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BLOCK_NETWORK_LOADS)) {
+                            sw.serviceWorkerWebSettings.blockNetworkLoads = false
                         }
-                        false
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
+                            sw.setServiceWorkerClient(
+                                object : ServiceWorkerClientCompat() {
+                                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse {
+                                        return interceptAssetUri(assetLoader, request.url)
+                                    }
+                                },
+                            )
+                        }
+                    }.onFailure {
+                        Log.w("SkiWebMapCanvas", "Failed to configure ServiceWorkerControllerCompat", it)
                     }
+                }
+            }
 
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                        WebViewCompat.addWebMessageListener(
-                            this,
-                            "SkiNavBridge",
-                            setOf(ASSET_ORIGIN),
-                        ) { _, message, sourceOrigin, isMainFrame, _ ->
-                            if (!isMainFrame || sourceOrigin.toString() != ASSET_ORIGIN) return@addWebMessageListener
-                            val raw = message.data ?: return@addWebMessageListener
-                            post {
-                                runCatching {
-                                    val obj = JSONObject(raw)
-                                    when (obj.optString("type")) {
-                                        "ready" -> mapReady = true
-                                        "featureTap" -> latestOnTap(obj.getString("kind"), obj.getString("id"))
-                                        "mapBlankTap" -> latestOnBlankTap()
-                                        "cameraState" -> latestOnBearing(obj.optDouble("bearing", 205.0))
-                                        "contextLost" -> reloadEpoch++
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        overScrollMode = View.OVER_SCROLL_NEVER
+                        isHorizontalScrollBarEnabled = false
+                        isVerticalScrollBarEnabled = false
+                        setBackgroundColor(if (isDarkMap) 0xFF0B0B0C.toInt() else 0xFFF3F7FB.toInt())
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            // Must stay false: Chromium blocks WebViewAssetLoader virtual host when true.
+                            // Offline isolation is enforced by fail-closed shouldInterceptRequest + CSP.
+                            blockNetworkLoads = false
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            useWideViewPort = true
+                            loadWithOverviewMode = false
+                            setSupportZoom(false)
+                            builtInZoomControls = false
+                            displayZoomControls = false
+                        }
+                        isLongClickable = false
+                        setOnLongClickListener { true }
+                        setOnTouchListener { v, ev ->
+                            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            false
+                        }
+
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                            WebViewCompat.addWebMessageListener(
+                                this,
+                                "SkiNavBridge",
+                                setOf(ASSET_ORIGIN),
+                            ) { _, message, sourceOrigin, isMainFrame, _ ->
+                                if (!isMainFrame || sourceOrigin.toString() != ASSET_ORIGIN) return@addWebMessageListener
+                                val raw = message.data ?: return@addWebMessageListener
+                                post {
+                                    runCatching {
+                                        val obj = JSONObject(raw)
+                                        when (obj.optString("type")) {
+                                            "ready" -> {
+                                                mapReady = true
+                                                mapError = null
+                                            }
+                                            "error" -> {
+                                                val msg = obj.optString("message", "Map error")
+                                                Log.e("SkiWebMapCanvas", "JS error: $msg")
+                                                if (!mapReady) {
+                                                    mapError = msg
+                                                }
+                                            }
+                                            "featureTap" -> latestOnTap(obj.getString("kind"), obj.getString("id"))
+                                            "mapBlankTap" -> latestOnBlankTap()
+                                            "cameraState" -> latestOnBearing(obj.optDouble("bearing", 205.0))
+                                            "contextLost" -> reloadEpoch++
+                                        }
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        Log.e("SkiWebMapCanvas", "WEB_MESSAGE_LISTENER unsupported on this WebView")
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView,
-                            request: WebResourceRequest,
-                        ): Boolean {
-                            val uri = request.url
-                            return uri.scheme != "https" || uri.host != ASSET_HOST
+                        } else {
+                            Log.e("SkiWebMapCanvas", "WEB_MESSAGE_LISTENER unsupported on this WebView")
+                            mapError = "WebView bridge unsupported on this device"
                         }
 
-                        override fun shouldInterceptRequest(
-                            view: WebView,
-                            request: WebResourceRequest,
-                        ): WebResourceResponse {
-                            val uri = request.url
-                            if (uri.scheme != "https" || uri.host != ASSET_HOST) {
-                                return blockedResponse()
-                            }
-                            val res = assetLoader.shouldInterceptRequest(uri) ?: return blockedResponse()
-                            val mime = mimeTypeFor(uri)
-                            return if (mime != null) {
-                                WebResourceResponse(
-                                    mime,
-                                    if (mime.startsWith("text/") || mime == "application/json" || mime == "application/javascript") "UTF-8" else null,
-                                    200,
-                                    "OK",
-                                    res.responseHeaders,
-                                    res.data,
-                                )
-                            } else {
-                                res
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                                val msg = "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})"
+                                Log.w("SkiWebMapCanvas", "console[${cm.messageLevel()}]: $msg")
+                                if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                    post {
+                                        if (!mapReady) {
+                                            mapError = cm.message()
+                                        }
+                                    }
+                                }
+                                return true
                             }
                         }
 
-                        override fun onRenderProcessGone(
-                            view: WebView,
-                            detail: RenderProcessGoneDetail,
-                        ): Boolean {
-                            post {
-                                webViewRef = null
-                                reloadEpoch++
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest,
+                            ): Boolean {
+                                val uri = request.url
+                                return uri.scheme != "https" || uri.host != ASSET_HOST
                             }
-                            return true
-                        }
-                    }
 
-                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                        onResume()
-                        resumeTimers()
+                            override fun shouldInterceptRequest(
+                                view: WebView,
+                                request: WebResourceRequest,
+                            ): WebResourceResponse {
+                                return interceptAssetUri(assetLoader, request.url)
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                error: WebResourceError,
+                            ) {
+                                val msg = "WebView load error (${error.errorCode}): ${error.description} [${request.url}]"
+                                Log.e("SkiWebMapCanvas", msg)
+                                if (request.isForMainFrame) {
+                                    post {
+                                        mapError = "WebView load error (${error.errorCode}): ${error.description}"
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                errorResponse: WebResourceResponse,
+                            ) {
+                                val msg = "HTTP ${errorResponse.statusCode}: ${request.url.path}"
+                                Log.e("SkiWebMapCanvas", msg)
+                                if (request.isForMainFrame) {
+                                    post {
+                                        mapError = msg
+                                    }
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView,
+                                detail: RenderProcessGoneDetail,
+                            ): Boolean {
+                                post {
+                                    webViewRef = null
+                                    reloadEpoch++
+                                }
+                                return true
+                            }
+                        }
+
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            onResume()
+                            resumeTimers()
+                        }
+                        val initialUrl = "$ASSET_ORIGIN/assets/map/index.html?theme=$themeStr&is3d=${if (is3dView) "1" else "0"}"
+                        loadUrl(initialUrl)
+                        webViewRef = this
                     }
-                    val initialUrl = "$ASSET_ORIGIN/assets/map/index.html?theme=$themeStr&is3d=${if (is3dView) "1" else "0"}"
-                    loadUrl(initialUrl)
-                    webViewRef = this
+                },
+                onRelease = { view ->
+                    if (webViewRef === view) {
+                        webViewRef = null
+                    }
+                    view.stopLoading()
+                    view.destroy()
+                },
+            )
+        }
+
+        if (!mapReady && (mapError != null || showLoadingFallback)) {
+            Surface(
+                color = agy.bgSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, agy.border),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 320.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = mapError ?: "Loading Bear Valley map…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (mapError != null) agy.red else agy.textPrimary,
+                    )
+                    AgyButton(
+                        label = "Retry",
+                        onClick = {
+                            mapError = null
+                            showLoadingFallback = false
+                            reloadEpoch++
+                        },
+                        primary = mapError != null,
+                        minHeight = 44.dp,
+                    )
                 }
-            },
-            onRelease = { view ->
-                if (webViewRef === view) {
-                    webViewRef = null
-                }
-                view.stopLoading()
-                view.destroy()
-            },
-        )
+            }
+        }
     }
+}
+
+private fun interceptAssetUri(
+    assetLoader: WebViewAssetLoader,
+    uri: Uri,
+): WebResourceResponse {
+    if (uri.scheme != "https" || uri.host != ASSET_HOST) {
+        return blockedResponse()
+    }
+    val res = assetLoader.shouldInterceptRequest(uri) ?: return blockedResponse()
+    val mime = mimeTypeFor(uri) ?: res.mimeType ?: "application/octet-stream"
+    val encoding = if (
+        mime.startsWith("text/") ||
+        mime == "application/json" ||
+        mime == "application/javascript" ||
+        mime == "image/svg+xml"
+    ) {
+        "UTF-8"
+    } else {
+        null
+    }
+    val headers = LinkedHashMap<String, String>()
+    res.responseHeaders?.let { headers.putAll(it) }
+    headers["Access-Control-Allow-Origin"] = ASSET_ORIGIN
+    headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    return WebResourceResponse(mime, encoding, 200, "OK", headers, res.data)
 }
 
 private fun blockedResponse(): WebResourceResponse = WebResourceResponse(

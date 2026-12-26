@@ -8,7 +8,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./maplibre-gl.css">
   <style>
-    html, body, #map {
+    html, body {
       margin: 0;
       padding: 0;
       width: 100%;
@@ -18,6 +18,15 @@
       user-select: none;
       -webkit-user-select: none;
       overscroll-behavior: none;
+      background: #0b0b0c;
+    }
+    #map {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      touch-action: none;
       background: #0b0b0c;
     }
     .maplibregl-ctrl-logo,

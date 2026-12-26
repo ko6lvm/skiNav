@@ -22,8 +22,18 @@
   document.body.style.background = currentTheme === 'dark' ? '#0B0B0C' : '#F3F7FB';
 
   if (typeof maplibregl !== 'undefined' && typeof maplibregl.setWorkerUrl === 'function') {
-    maplibregl.setWorkerUrl('./maplibre-gl-csp-worker.js');
+    maplibregl.setWorkerUrl(`${window.location.origin}/assets/map/maplibre-gl-csp-worker.js`);
   }
+
+  window.addEventListener('error', (ev) => {
+    const msg = ev && ev.message ? ev.message : String(ev);
+    postToNative({ type: 'error', message: `Script error: ${msg}` });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason = ev && ev.reason;
+    const msg = reason && reason.message ? reason.message : String(reason);
+    postToNative({ type: 'error', message: `Unhandled rejection: ${msg}` });
+  });
 
   let map = null;
   let ready = false;
@@ -270,6 +280,13 @@
       userPanPauseUntilMs = Date.now() + 8000;
     });
 
+    map.on('error', (ev) => {
+      const err = ev && ev.error;
+      const msg = err && err.message ? err.message : String(err || 'Unknown map error');
+      if (/abort/i.test(msg)) return;
+      postToNative({ type: 'error', message: msg });
+    });
+
     map.on('style.load', () => {
       applyDynamicState();
     });
@@ -277,9 +294,20 @@
     map.on('load', () => {
       ready = true;
       applyDynamicState();
+      requestAnimationFrame(() => {
+        if (map) map.resize();
+      });
       emitCameraState(true);
       postToNative({ type: 'ready' });
     });
+
+    const mapEl = document.getElementById('map');
+    if (mapEl && typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (map) map.resize();
+      });
+      ro.observe(mapEl);
+    }
 
     map.on('click', handleMapClick);
     map.on('rotate', () => emitCameraState(false));
