@@ -1,14 +1,14 @@
 package org.ko6lvm.skinav.ui
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -22,8 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.ko6lvm.skinav.core.nav.NavMotionState
@@ -34,6 +35,7 @@ import org.ko6lvm.skinav.core.status.StatusFreshness
 import org.ko6lvm.skinav.state.AppController
 import org.ko6lvm.skinav.ui.components.*
 import org.ko6lvm.skinav.ui.map.SkiMapCanvas
+import org.ko6lvm.skinav.ui.theme.LocalAgyPalette
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -48,6 +50,7 @@ private enum class ActiveSheet {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(controller: AppController) {
+    val agy = LocalAgyPalette.current
     val state by controller.state.collectAsState()
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var pullDownExpanded by remember { mutableStateOf(false) }
@@ -66,34 +69,26 @@ fun MainScreen(controller: AppController) {
     }
 
     val scrimAlpha by animateFloatAsState(
-        targetValue = if (pullDownExpanded && state.activeNav == null) 0.32f else 0f,
-        animationSpec = expressiveAlphaSpring(),
-        label = "pullDownScrim",
+        targetValue = if (pullDownExpanded && state.activeNav == null) 0.24f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "agyScrim",
     )
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        // Full-bleed edge-to-edge map (with optional API 31+ RenderEffect blur when quick panel opens)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .expressiveBackdropBlur(enabled = pullDownExpanded && state.activeNav == null),
-        ) {
-            SkiMapCanvas(
-                pack = state.pack,
-                status = state.status,
-                activeRoute = state.activeNav?.route ?: state.previewRoute,
-                gpsFix = state.lastGpsFix,
-                issueFlags = state.issueFlags,
-                headingUp = state.headingUp,
-                onFeatureTap = { nodeId, label ->
-                    if (!pullDownExpanded) {
-                        controller.previewRouteTo(nodeId, label)
-                    }
-                },
-            )
-        }
+    Box(modifier = Modifier.fillMaxSize().background(agy.bgCanvas)) {
+        SkiMapCanvas(
+            pack = state.pack,
+            status = state.status,
+            activeRoute = state.activeNav?.route ?: state.previewRoute,
+            gpsFix = state.lastGpsFix,
+            issueFlags = state.issueFlags,
+            headingUp = state.headingUp,
+            onFeatureTap = { nodeId, label ->
+                if (!pullDownExpanded) {
+                    controller.previewRouteTo(nodeId, label)
+                }
+            },
+        )
 
-        // Pull-down scrim overlay (tap anywhere to collapse)
         if (scrimAlpha > 0.01f) {
             Box(
                 modifier = Modifier
@@ -107,7 +102,6 @@ fun MainScreen(controller: AppController) {
             )
         }
 
-        // TOP OVERLAY: Active-nav glanceable turn card OR M3E Pull-Down Quick Panel
         val active = state.activeNav
         if (active != null) {
             ActiveNavTopCard(
@@ -135,7 +129,7 @@ fun MainScreen(controller: AppController) {
                 onEnd = controller::stopNavigation,
             )
         } else {
-            ExpressivePullDownPanel(
+            AgyPullDownPanel(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth(),
@@ -167,22 +161,22 @@ fun MainScreen(controller: AppController) {
             )
         }
 
-        // BOTTOM OVERLAY: Inline Route Preview Sheet OR floating M3E toolbar dock
         val preview = state.previewRoute
         if (preview != null && active == null) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = agy.bgCanvas,
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                border = BorderStroke(1.dp, agy.border),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.navigationBarsPadding()) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        ExpressiveDragHandle()
+                        AgyDragHandle()
                     }
                     RoutePreviewSheet(
                         route = preview,
@@ -193,11 +187,11 @@ fun MainScreen(controller: AppController) {
                 }
             }
         } else {
-            FloatingBottomToolbar(
+            AgyBottomDock(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 runCount = state.runs.size,
                 onWhereTo = {
                     pullDownExpanded = false
@@ -214,28 +208,25 @@ fun MainScreen(controller: AppController) {
             )
         }
 
-        // Snackbar positioned above the floating toolbar / preview sheet
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (preview != null && active == null) 280.dp else 92.dp, start = 16.dp, end = 16.dp),
+                .padding(bottom = if (preview != null && active == null) 280.dp else 86.dp, start = 14.dp, end = 14.dp),
         )
     }
 
     if (sheet != ActiveSheet.NONE) {
         ModalBottomSheet(
             onDismissRequest = { sheet = ActiveSheet.NONE },
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            containerColor = agy.bgCanvas,
+            scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f),
             dragHandle = {
-                BottomSheetDefaults.DragHandle(
-                    width = 32.dp,
-                    height = 4.dp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                )
+                Box(modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)) {
+                    AgyDragHandle()
+                }
             },
         ) {
             when (sheet) {
@@ -286,7 +277,7 @@ fun MainScreen(controller: AppController) {
 }
 
 @Composable
-private fun ExpressivePullDownPanel(
+private fun AgyPullDownPanel(
     modifier: Modifier = Modifier,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
@@ -304,11 +295,8 @@ private fun ExpressivePullDownPanel(
     onSelectCrowd: (CrowdLevel) -> Unit,
     onOpenAllClosures: () -> Unit,
 ) {
-    val bottomCorner by animateDpAsState(
-        targetValue = if (expanded) 28.dp else 24.dp,
-        animationSpec = expressiveSpatialDpSpring(),
-        label = "panelCorner",
-    )
+    val agy = LocalAgyPalette.current
+    val view = LocalView.current
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     Surface(
@@ -324,181 +312,158 @@ private fun ExpressivePullDownPanel(
                     },
                 )
             },
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (expanded) 0.98f else 0.92f),
-        shape = RoundedCornerShape(bottomStart = bottomCorner, bottomEnd = bottomCorner),
+        color = agy.bgSurface,
+        shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
+        border = BorderStroke(1.dp, agy.border),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Always-visible compact top row: status chip + 1-tap Back to Lodge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val (statusLabel, statusBg, statusFg) = when (statusFreshness) {
-                    StatusFreshness.FRESH -> Triple(
-                        "Bear Valley · Live",
-                        MaterialTheme.colorScheme.secondaryContainer,
-                        MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    StatusFreshness.STALE -> Triple(
-                        "Status stale",
-                        MaterialTheme.colorScheme.tertiaryContainer,
-                        MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    StatusFreshness.NONE -> Triple(
-                        "Bear Valley · Offline",
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurface,
-                    )
+                val (statusLabel, dotColor, chipBg) = when (statusFreshness) {
+                    StatusFreshness.FRESH -> Triple("Bear Valley · Live", agy.green, agy.tintGreen)
+                    StatusFreshness.STALE -> Triple("Status stale", agy.amber, agy.tintAmber)
+                    StatusFreshness.NONE -> Triple("Bear Valley · Offline", agy.textMuted, agy.bgSidebar)
                 }
-                ExpressiveMorphingTile(
-                    label = statusLabel,
-                    active = expanded,
-                    onClick = { onExpandedChange(!expanded) },
-                    minHeight = 48.dp,
-                    inactiveRadius = 24.dp,
-                    activeRadius = 14.dp,
-                    inactiveContainerColor = statusBg,
-                    inactiveContentColor = statusFg,
-                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (expanded) agy.tintPurple else chipBg,
+                    border = BorderStroke(1.dp, if (expanded) agy.accent else agy.border),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onExpandedChange(!expanded)
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = agy.textPrimary,
+                        )
+                    }
+                }
 
-                ExpressiveMorphingTile(
+                AgyButton(
                     label = "Back to Lodge",
-                    active = true,
                     onClick = onBackToLodge,
-                    minHeight = 48.dp,
-                    inactiveRadius = 24.dp,
-                    activeRadius = 24.dp,
-                    activeContainerColor = MaterialTheme.colorScheme.primary,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                    primary = true,
+                    pill = true,
+                    minHeight = 44.dp,
                 )
             }
 
-            // Spring-expanded Quick Panel shade
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(
-                    animationSpec = spring<IntSize>(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                ) + fadeIn(animationSpec = expressiveAlphaSpring()),
-                exit = shrinkVertically(
-                    animationSpec = spring<IntSize>(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                ) + fadeOut(animationSpec = expressiveAlphaSpring()),
+                enter = expandVertically(animationSpec = tween(170)) + fadeIn(animationSpec = tween(140)),
+                exit = shrinkVertically(animationSpec = tween(145)) + fadeOut(animationSpec = tween(120)),
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Quick Controls",
+                        text = "Quick controls",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                        color = agy.textPrimary,
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     )
 
-                    // 2x2 morphing pill action tiles
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ExpressiveMorphingTile(
-                            label = if (headingUp) "Heading-Up" else "North-Up",
+                        AgyToggleTile(
+                            label = if (headingUp) "Heading-up" else "North-up",
                             subtitle = "Map orientation",
                             active = headingUp,
                             onClick = onToggleHeadingUp,
                             modifier = Modifier.weight(1f),
-                            minHeight = 62.dp,
+                            minHeight = 56.dp,
                         )
-                        ExpressiveMorphingTile(
-                            label = if (voiceEnabled) "Voice On" else "Voice Muted",
+                        AgyToggleTile(
+                            label = if (voiceEnabled) "Voice on" else "Voice muted",
                             subtitle = "Optional audio",
                             active = voiceEnabled,
                             onClick = onToggleVoice,
                             modifier = Modifier.weight(1f),
-                            minHeight = 62.dp,
+                            minHeight = 56.dp,
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ExpressiveMorphingTile(
-                            label = if (isRefreshing) "Syncing…" else "Sync Live",
+                        AgyToggleTile(
+                            label = if (isRefreshing) "Syncing…" else "Sync live",
                             subtitle = "Icecoast feed",
                             active = isRefreshing,
                             onClick = onSyncStatus,
                             modifier = Modifier.weight(1f),
-                            minHeight = 62.dp,
+                            minHeight = 56.dp,
                         )
-                        ExpressiveMorphingTile(
+                        AgyToggleTile(
                             label = "Village Side",
                             subtitle = if (allowVillageSide) "Included" else "Excluded",
                             active = allowVillageSide,
                             onClick = onToggleVillageSide,
                             modifier = Modifier.weight(1f),
-                            minHeight = 62.dp,
-                            activeContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            activeContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            minHeight = 56.dp,
+                            activeBg = agy.tintAmber,
+                            activeBorder = agy.amber,
                         )
                     }
 
-                    // Crowd level pill group
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Lift Queues",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            text = "Lift queues",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = agy.textSecondary,
+                            modifier = Modifier.padding(horizontal = 2.dp),
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            CrowdLevel.entries.forEach { level ->
-                                ExpressiveMorphingTile(
-                                    label = level.label.substringBefore(" "),
-                                    subtitle = level.label.substringAfter(" ").trim('(', ')'),
-                                    active = crowdLevel == level,
-                                    onClick = { onSelectCrowd(level) },
-                                    modifier = Modifier.weight(1f),
-                                    minHeight = 52.dp,
-                                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                            }
-                        }
+                        val crowdIdx = CrowdLevel.entries.indexOf(crowdLevel).coerceAtLeast(0)
+                        AgySegmentedControl(
+                            options = CrowdLevel.entries.map { it.label.substringBefore(" ") },
+                            selectedIndex = crowdIdx,
+                            onSelect = { idx -> onSelectCrowd(CrowdLevel.entries[idx]) },
+                        )
                     }
 
-                    ExpressiveMorphingTile(
-                        label = "All Closures & Settings",
-                        active = false,
+                    AgyButton(
+                        label = "All closures & settings",
                         onClick = onOpenAllClosures,
                         modifier = Modifier.fillMaxWidth(),
-                        minHeight = 50.dp,
-                        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                        minHeight = 46.dp,
+                        containerColor = agy.bgSidebar,
                     )
                 }
             }
 
-            // Centered M3E drag handle indicator (tap or swipe)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(18.dp)
+                    .height(14.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -506,7 +471,7 @@ private fun ExpressivePullDownPanel(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                ExpressiveDragHandle()
+                AgyDragHandle()
             }
         }
     }
@@ -527,157 +492,151 @@ private fun ActiveNavTopCard(
     onToggleVoice: () -> Unit,
     onEnd: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            shape = ShapeDefaults.ExtraLarge,
+            color = agy.bgSurface,
+            contentColor = agy.textPrimary,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, agy.border),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+            Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                // 3.dp Iris left accent stripe echoing AgyRemote's .plan-mode-banner
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(agy.accent),
+                )
+                Column(
+                    modifier = Modifier.weight(1f).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        shape = CircleShape,
-                        modifier = Modifier.size(56.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(arrow, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Surface(
+                            color = agy.tintPurple,
+                            contentColor = agy.accent,
+                            shape = RoundedCornerShape(11.dp),
+                            border = BorderStroke(1.dp, agy.border),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(arrow, fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = metricLabel,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            text = activeStepTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        if (nextStepTitle != null) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Next: $nextStepTitle",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                text = metricLabel,
+                                style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Medium,
+                                color = agy.textPrimary,
                             )
+                            Text(
+                                text = activeStepTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = agy.textPrimary,
+                            )
+                            if (nextStepTitle != null) {
+                                Text(
+                                    text = "Next: $nextStepTitle",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = agy.textSecondary,
+                                )
+                            }
                         }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ExpressiveMorphingTile(
-                        label = "Closed",
-                        active = false,
-                        onClick = onMarkClosed,
-                        modifier = Modifier.weight(1f),
-                        minHeight = 48.dp,
-                        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-                    )
-                    ExpressiveMorphingTile(
-                        label = "Reroute",
-                        active = false,
-                        onClick = onReroute,
-                        modifier = Modifier.weight(1f),
-                        minHeight = 48.dp,
-                        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-                    )
-                    ExpressiveMorphingTile(
-                        label = if (voiceEnabled) "Audio" else "Muted",
-                        active = voiceEnabled,
-                        onClick = onToggleVoice,
-                        modifier = Modifier.weight(1f),
-                        minHeight = 48.dp,
-                        activeContainerColor = MaterialTheme.colorScheme.primary,
-                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-                    )
-                    ExpressiveMorphingTile(
-                        label = "End",
-                        active = true,
-                        onClick = onEnd,
-                        minHeight = 48.dp,
-                        activeRadius = 24.dp,
-                        activeContainerColor = MaterialTheme.colorScheme.errorContainer,
-                        activeContentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AgyButton(
+                            label = "Closed",
+                            onClick = onMarkClosed,
+                            modifier = Modifier.weight(1f),
+                            minHeight = 44.dp,
+                            containerColor = agy.bgSidebar,
+                        )
+                        AgyButton(
+                            label = "Reroute",
+                            onClick = onReroute,
+                            modifier = Modifier.weight(1f),
+                            minHeight = 44.dp,
+                            containerColor = agy.bgSidebar,
+                        )
+                        AgyButton(
+                            label = if (voiceEnabled) "Audio" else "Muted",
+                            onClick = onToggleVoice,
+                            modifier = Modifier.weight(1f),
+                            minHeight = 44.dp,
+                            containerColor = if (voiceEnabled) agy.tintPurple else agy.bgSidebar,
+                            contentColor = if (voiceEnabled) agy.accent else agy.textPrimary,
+                            borderColor = if (voiceEnabled) agy.accent else agy.border,
+                        )
+                        AgyButton(
+                            label = "End",
+                            onClick = onEnd,
+                            danger = true,
+                            minHeight = 44.dp,
+                        )
+                    }
                 }
             }
         }
 
         if (closingWarningLevel != ClosingWarningLevel.NONE) {
             val isMissed = closingWarningLevel == ClosingWarningLevel.MISSED
-            Surface(
-                color = if (isMissed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = if (isMissed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = closingWarningMessage,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
+            AgyStatusBanner(
+                text = closingWarningMessage,
+                dotColor = if (isMissed) agy.red else agy.amber,
+                backgroundColor = if (isMissed) agy.tintRed else agy.tintAmber,
+            )
         }
     }
 }
 
 @Composable
-private fun FloatingBottomToolbar(
+private fun AgyBottomDock(
     modifier: Modifier = Modifier,
     runCount: Int,
     onWhereTo: () -> Unit,
     onFlag: () -> Unit,
     onRuns: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        color = agy.bgSurface,
+        border = BorderStroke(1.dp, agy.border),
     ) {
         Row(
             modifier = Modifier.padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ExpressiveMorphingTile(
+            AgyButton(
                 label = "Where to?",
-                active = true,
                 onClick = onWhereTo,
+                primary = true,
                 modifier = Modifier.weight(1.4f),
-                minHeight = 54.dp,
-                activeRadius = 24.dp,
-                activeContainerColor = MaterialTheme.colorScheme.primary,
-                activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                minHeight = 48.dp,
             )
-            ExpressiveMorphingTile(
+            AgyButton(
                 label = "Flag",
-                active = false,
                 onClick = onFlag,
-                modifier = Modifier.weight(0.8f),
-                minHeight = 54.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(0.75f),
+                minHeight = 48.dp,
             )
-            ExpressiveMorphingTile(
+            AgyButton(
                 label = "Runs ($runCount)",
-                active = false,
                 onClick = onRuns,
                 modifier = Modifier.weight(0.95f),
-                minHeight = 54.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                minHeight = 48.dp,
             )
         }
     }

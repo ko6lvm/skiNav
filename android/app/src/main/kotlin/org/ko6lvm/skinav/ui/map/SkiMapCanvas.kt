@@ -253,11 +253,11 @@ private fun setupOfflineLayers(
     )
     val diffColorExpr = Expression.match(
         Expression.get("difficulty"),
-        Expression.literal("#1D4ED8"),
-        Expression.stop("green", Expression.literal("#15803D")),
-        Expression.stop("blue", Expression.literal("#1D4ED8")),
-        Expression.stop("black", Expression.literal("#111827")),
-        Expression.stop("double_black", Expression.literal("#7F1D1D")),
+        Expression.literal("#2B6CB0"),
+        Expression.stop("green", Expression.literal("#2C7A4B")),
+        Expression.stop("blue", Expression.literal("#2B6CB0")),
+        Expression.stop("black", Expression.literal("#161616")),
+        Expression.stop("double_black", Expression.literal("#B33232")),
     )
     style.addLayer(
         LineLayer("trails-layer", "trails-src")
@@ -324,7 +324,7 @@ private fun setupOfflineLayers(
     )
     style.addLayer(
         LineLayer("route-line", "route-src").withProperties(
-            lineColor("#0284C7"),
+            lineColor("#6D4EB3"),
             lineWidth(5.5f),
             lineCap(Property.LINE_CAP_ROUND),
             lineJoin(Property.LINE_JOIN_ROUND),
@@ -378,7 +378,7 @@ private fun setupOfflineLayers(
     style.addLayer(
         CircleLayer("gps-layer", "gps-src").withProperties(
             circleRadius(8.0f),
-            circleColor("#0284C7"),
+            circleColor("#6D4EB3"),
             circleStrokeColor("#FFFFFF"),
             circleStrokeWidth(3.0f),
         )
@@ -461,7 +461,7 @@ private fun renderPillBitmap(label: String): Bitmap {
     val canvas = Canvas(bmp)
     val rect = RectF(1f, 1f, width - 1f, height - 1f)
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#0E4D92")
+        color = Color.parseColor("#6D4EB3")
     }
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE

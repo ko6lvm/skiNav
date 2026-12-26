@@ -1,13 +1,14 @@
 package org.ko6lvm.skinav.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,8 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import org.ko6lvm.skinav.BuildConfig
 import org.ko6lvm.skinav.core.feedback.IssueTag
@@ -31,6 +33,7 @@ import org.ko6lvm.skinav.core.routing.*
 import org.ko6lvm.skinav.core.status.MergedStatus
 import org.ko6lvm.skinav.core.status.StatusFreshness
 import org.ko6lvm.skinav.ui.components.*
+import org.ko6lvm.skinav.ui.theme.LocalAgyPalette
 import org.ko6lvm.skinav.ui.theme.SkiDifficultyPalette
 import java.time.Instant
 import java.time.ZoneId
@@ -51,25 +54,58 @@ fun DifficultyBadge(difficulty: Difficulty?) {
         text = symbol,
         color = SkiDifficultyPalette.OnBadge,
         style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.Medium,
         modifier = Modifier
-            .background(SkiDifficultyPalette.colorFor(difficulty), RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .background(SkiDifficultyPalette.colorFor(difficulty), RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     )
 }
 
 @Composable
 fun StatusTag(open: Boolean) {
-    val bg = if (open) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer
-    val fg = if (open) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer
+    val agy = LocalAgyPalette.current
+    val bg = if (open) agy.tintGreen else agy.tintRed
+    val fg = if (open) agy.green else agy.red
     Text(
         text = if (open) "Open" else "Closed",
         style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         color = fg,
         modifier = Modifier
-            .background(bg, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(bg, RoundedCornerShape(999.dp))
+            .border(1.dp, agy.borderSubtle, RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+    )
+}
+
+@Composable
+private fun AgyTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+) {
+    val agy = LocalAgyPalette.current
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label?.let { { Text(it, style = MaterialTheme.typography.bodySmall) } },
+        placeholder = { Text(placeholder, color = agy.textMuted, style = MaterialTheme.typography.bodyMedium) },
+        singleLine = true,
+        shape = RoundedCornerShape(11.dp),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = agy.bgInput,
+            unfocusedContainerColor = agy.bgInput,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            focusedTextColor = agy.textPrimary,
+            unfocusedTextColor = agy.textPrimary,
+            cursorColor = agy.accent,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, agy.border, RoundedCornerShape(11.dp)),
     )
 }
 
@@ -84,6 +120,7 @@ fun DestinationPickerSheet(
     onSetCustomStart: (String?) -> Unit,
     onClose: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var showStartPicker by remember { mutableStateOf(false) }
@@ -101,45 +138,23 @@ fun DestinationPickerSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Pick Destination",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            ExpressiveMorphingTile(
-                label = "Close",
-                active = false,
-                onClick = onClose,
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            )
+            Text("Pick destination", style = MaterialTheme.typography.headlineSmall, color = agy.textPrimary)
+            AgyButton(label = "Close", onClick = onClose, minHeight = 40.dp)
         }
 
-        // Start point pill + spring-animated grouped selector
         val startText = customStartNodeId?.let { graph.nodeLabel(it) } ?: "Auto (lift top / GPS / Lodge)"
-        ExpressiveMorphingTile(
+        AgyToggleTile(
             label = "From: $startText",
             active = showStartPicker,
             onClick = { showStartPicker = !showStartPicker },
             modifier = Modifier.fillMaxWidth(),
-            minHeight = 48.dp,
-            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            minHeight = 46.dp,
         )
 
         AnimatedVisibility(
             visible = showStartPicker,
-            enter = expandVertically(
-                animationSpec = spring<IntSize>(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            ) + fadeIn(animationSpec = expressiveAlphaSpring()),
-            exit = shrinkVertically(
-                animationSpec = spring<IntSize>(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            ) + fadeOut(animationSpec = expressiveAlphaSpring()),
+            enter = expandVertically(animationSpec = tween(170)) + fadeIn(animationSpec = tween(140)),
+            exit = shrinkVertically(animationSpec = tween(145)) + fadeOut(animationSpec = tween(120)),
         ) {
             val startChoices = remember(graph) {
                 buildList {
@@ -148,211 +163,167 @@ fun DestinationPickerSheet(
                     graph.lifts.values.take(5).forEach { add(it.baseNodeId to "${it.name} Base") }
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                startChoices.forEachIndexed { idx, (nid, label) ->
-                    Surface(
-                        shape = groupedItemShape(idx, startChoices.size),
-                        color = if (customStartNodeId == nid) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(groupedItemShape(idx, startChoices.size))
-                            .clickable {
-                                onSetCustomStart(nid)
-                                showStartPicker = false
-                            },
-                    ) {
-                        Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = agy.bgSurface,
+                border = BorderStroke(1.dp, agy.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    startChoices.forEachIndexed { idx, (nid, label) ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (customStartNodeId == nid) agy.tintPurple else agy.bgSurface)
+                                .clickable {
+                                    onSetCustomStart(nid)
+                                    showStartPicker = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodyLarge, color = agy.textPrimary)
+                        }
+                        if (idx < startChoices.lastIndex) {
+                            HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
                         }
                     }
                 }
             }
         }
 
-        // Tonal borderless search bar
-        TextField(
+        AgyTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search Bear Valley runs, lifts, POIs…") },
-            singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                focusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = "Search Bear Valley runs, lifts, POIs…",
         )
 
-        // Expressive morphing filter pills
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             listOf(Difficulty.GREEN, Difficulty.BLUE, Difficulty.BLACK, Difficulty.DOUBLE_BLACK).forEach { d ->
-                ExpressiveMorphingTile(
+                AgyToggleTile(
                     label = if (d == Difficulty.DOUBLE_BLACK) "All" else d.label.take(4),
                     active = prefs.maxDifficulty == d,
                     onClick = { onUpdatePrefs { it.copy(maxDifficulty = d) } },
                     modifier = Modifier.weight(1f),
-                    minHeight = 48.dp,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    minHeight = 44.dp,
                 )
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            RoutePriority.entries.forEach { p ->
-                ExpressiveMorphingTile(
-                    label = p.label,
-                    active = prefs.priority == p,
-                    onClick = { onUpdatePrefs { it.copy(priority = p) } },
-                    modifier = Modifier.weight(1f),
-                    minHeight = 48.dp,
-                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
-        }
+        val prioIdx = RoutePriority.entries.indexOf(prefs.priority).coerceAtLeast(0)
+        AgySegmentedControl(
+            options = RoutePriority.entries.map { it.label },
+            selectedIndex = prioIdx,
+            onSelect = { idx -> onUpdatePrefs { it.copy(priority = RoutePriority.entries[idx]) } },
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            ExpressiveMorphingTile(
-                label = "No Bowls",
+            AgyToggleTile(
+                label = "No bowls",
                 active = prefs.avoidBowls,
                 onClick = { onUpdatePrefs { it.copy(avoidBowls = !it.avoidBowls) } },
                 modifier = Modifier.weight(1f),
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                minHeight = 44.dp,
             )
-            ExpressiveMorphingTile(
-                label = "No Glades",
+            AgyToggleTile(
+                label = "No glades",
                 active = prefs.avoidGlades,
                 onClick = { onUpdatePrefs { it.copy(avoidGlades = !it.avoidGlades) } },
                 modifier = Modifier.weight(1f),
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                minHeight = 44.dp,
             )
-            ExpressiveMorphingTile(
+            AgyToggleTile(
                 label = "Village",
                 active = prefs.allowVillageSide,
                 onClick = { onUpdatePrefs { it.copy(allowVillageSide = !it.allowVillageSide) } },
                 modifier = Modifier.weight(1f),
-                minHeight = 48.dp,
-                activeContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                activeContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                minHeight = 44.dp,
+                activeBg = agy.tintAmber,
+                activeBorder = agy.amber,
             )
         }
 
-        ExpressiveSegmentedRow(
+        AgySegmentedControl(
             options = listOf("POIs", "Lifts", "Runs"),
             selectedIndex = tab,
             onSelect = { tab = it },
         )
 
         val q = query.trim().lowercase()
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+        Surface(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            shape = RoundedCornerShape(11.dp),
+            color = agy.bgSurface,
+            border = BorderStroke(1.dp, agy.border),
         ) {
-            when (tab) {
-                0 -> {
-                    val itemsList = graph.pois.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
-                    itemsIndexed(itemsList) { idx, poi ->
-                        val shape = groupedItemShape(idx, itemsList.size)
-                        Surface(
-                            shape = shape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 60.dp)
-                                .clip(shape)
-                                .clickable { onSelectDestination(poi.nodeId, poi.name) },
-                        ) {
+            LazyColumn(contentPadding = PaddingValues(bottom = 12.dp)) {
+                when (tab) {
+                    0 -> {
+                        val itemsList = graph.pois.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                        itemsIndexed(itemsList) { idx, poi ->
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectDestination(poi.nodeId, poi.name) }
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(poi.name, style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        poi.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Text(poi.name, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
+                                    Text(poi.description, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
                                 }
-                                Text(
-                                    poi.category.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                Text(poi.category.label, style = MaterialTheme.typography.labelMedium, color = agy.accent)
+                            }
+                            if (idx < itemsList.lastIndex) {
+                                HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
                             }
                         }
                     }
-                }
-                1 -> {
-                    val itemsList = graph.lifts.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
-                    itemsIndexed(itemsList) { idx, lift ->
-                        val open = status.isLiftOpen(lift.statusKey)
-                        val shape = groupedItemShape(idx, itemsList.size)
-                        Surface(
-                            shape = shape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 60.dp)
-                                .clip(shape)
-                                .clickable { onSelectDestination(lift.baseNodeId, "${lift.name} Base") },
-                        ) {
+                    1 -> {
+                        val itemsList = graph.lifts.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                        itemsIndexed(itemsList) { idx, lift ->
+                            val open = status.isLiftOpen(lift.statusKey)
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectDestination(lift.baseNodeId, "${lift.name} Base") }
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(lift.name, style = MaterialTheme.typography.titleMedium)
+                                    Text(lift.name, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
                                     Text(
                                         "${lift.type.label} · ${lift.verticalM.roundToInt()} m vert",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = agy.textSecondary,
                                     )
                                 }
                                 StatusTag(open = open)
                             }
+                            if (idx < itemsList.lastIndex) {
+                                HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
+                            }
                         }
                     }
-                }
-                else -> {
-                    val itemsList = graph.trails.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
-                    itemsIndexed(itemsList) { idx, trail ->
-                        val open = status.isTrailOpen(trail.statusKey)
-                        val groomed = trail.statusKey in status.groomedTrails
-                        val shape = groupedItemShape(idx, itemsList.size)
-                        Surface(
-                            shape = shape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 60.dp)
-                                .clip(shape)
-                                .clickable { onSelectDestination(trail.topNodeId, "Top of ${trail.name}") },
-                        ) {
+                    else -> {
+                        val itemsList = graph.trails.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                        itemsIndexed(itemsList) { idx, trail ->
+                            val open = status.isTrailOpen(trail.statusKey)
+                            val groomed = trail.statusKey in status.groomedTrails
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectDestination(trail.topNodeId, "Top of ${trail.name}") }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                     DifficultyBadge(trail.difficulty)
-                                    Spacer(Modifier.width(12.dp))
+                                    Spacer(Modifier.width(10.dp))
                                     Column {
-                                        Text(trail.name, style = MaterialTheme.typography.titleMedium)
+                                        Text(trail.name, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
                                         val meta = buildList {
                                             add("${trail.lengthM.roundToInt()} m")
                                             if (groomed) add("Groomed")
@@ -360,14 +331,13 @@ fun DestinationPickerSheet(
                                             if (trail.isBowl) add("Bowl")
                                             if (trail.isGlade) add("Glade")
                                         }.joinToString(" · ")
-                                        Text(
-                                            meta,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Text(meta, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
                                     }
                                 }
                                 StatusTag(open = open)
+                            }
+                            if (idx < itemsList.lastIndex) {
+                                HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
                             }
                         }
                     }
@@ -384,131 +354,101 @@ fun RoutePreviewSheet(
     onSimulate: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column {
-            Text(route.destinationLabel, style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "From ${route.startLabel}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(route.destinationLabel, style = MaterialTheme.typography.headlineSmall, color = agy.textPrimary)
+            Text("From ${route.startLabel}", style = MaterialTheme.typography.bodyMedium, color = agy.textSecondary)
         }
 
-        // Expressive tonal metric row
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val mins = max(1, (route.totalDurationSec / 60.0).roundToInt())
-            MetricPill(label = "~$mins min", modifier = Modifier.weight(1f), highlight = true)
-            MetricPill(label = "${route.liftCount} lift${if (route.liftCount == 1) "" else "s"}", modifier = Modifier.weight(1f))
-            MetricPill(label = "${String.format("%.2f", route.totalDistanceM / 1000.0)} km", modifier = Modifier.weight(1f))
+            MetricChip(label = "~$mins min", modifier = Modifier.weight(1f), highlight = true)
+            MetricChip(label = "${route.liftCount} lift${if (route.liftCount == 1) "" else "s"}", modifier = Modifier.weight(1f))
+            MetricChip(label = "${String.format("%.2f", route.totalDistanceM / 1000.0)} km", modifier = Modifier.weight(1f))
             route.maxDifficulty?.let { DifficultyBadge(it) }
         }
 
         if (route.usesVillageSide) {
-            Surface(
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    "Uses Village Side terrain (no chairlift return — shuttle/walk out)",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            AgyStatusBanner(
+                text = "Uses Village Side terrain (no chairlift return — shuttle/walk out)",
+                dotColor = agy.amber,
+                backgroundColor = agy.tintAmber,
+            )
         }
 
         if (route.closingWarning.level != ClosingWarningLevel.NONE) {
             val isMissed = route.closingWarning.level == ClosingWarningLevel.MISSED
-            Surface(
-                color = if (isMissed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = if (isMissed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    route.closingWarning.message,
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
+            AgyStatusBanner(
+                text = route.closingWarning.message,
+                dotColor = if (isMissed) agy.red else agy.amber,
+                backgroundColor = if (isMissed) agy.tintRed else agy.tintAmber,
+            )
         }
 
         val visibleSteps = remember(route) { route.steps.filter { it.action != NavAction.ARRIVE } }
-        LazyColumn(
-            modifier = Modifier.heightIn(max = 180.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Surface(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+            shape = RoundedCornerShape(11.dp),
+            color = agy.bgSurface,
+            border = BorderStroke(1.dp, agy.border),
         ) {
-            itemsIndexed(visibleSteps) { idx, step ->
-                Surface(
-                    shape = groupedItemShape(idx, visibleSteps.size),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+            LazyColumn {
+                itemsIndexed(visibleSteps) { idx, step ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(step.title, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                step.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text(step.title, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
+                            Text(step.subtitle, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
                         }
                         step.difficulty?.let { DifficultyBadge(it) }
+                    }
+                    if (idx < visibleSteps.lastIndex) {
+                        HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
                     }
                 }
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-            ExpressiveMorphingTile(
-                label = "Cancel",
-                active = false,
-                onClick = onCancel,
-                minHeight = 54.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            )
+            AgyButton(label = "Cancel", onClick = onCancel, minHeight = 48.dp)
             if (BuildConfig.DEBUG) {
-                ExpressiveMorphingTile(
+                AgyButton(
                     label = "Simulate",
-                    active = false,
                     onClick = onSimulate,
-                    minHeight = 54.dp,
-                    inactiveContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    inactiveContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    minHeight = 48.dp,
+                    containerColor = agy.tintPurple,
+                    contentColor = agy.accent,
+                    borderColor = agy.accent,
                 )
             }
-            ExpressiveMorphingTile(
-                label = "Go",
-                active = true,
-                onClick = onGo,
-                modifier = Modifier.weight(1f),
-                minHeight = 54.dp,
-                activeRadius = 24.dp,
-                activeContainerColor = MaterialTheme.colorScheme.primary,
-                activeContentColor = MaterialTheme.colorScheme.onPrimary,
-            )
+            AgyButton(label = "Go", onClick = onGo, primary = true, modifier = Modifier.weight(1f), minHeight = 48.dp)
         }
     }
 }
 
 @Composable
-private fun MetricPill(label: String, modifier: Modifier = Modifier, highlight: Boolean = false) {
+private fun MetricChip(label: String, modifier: Modifier = Modifier, highlight: Boolean = false) {
+    val agy = LocalAgyPalette.current
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = if (highlight) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = if (highlight) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(8.dp),
+        color = if (highlight) agy.tintPurple else agy.bgSidebar,
+        border = BorderStroke(1.dp, if (highlight) agy.accent else agy.border),
     ) {
-        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = if (highlight) agy.accent else agy.textPrimary,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -531,6 +471,7 @@ fun ClosuresSheet(
     onToggleVoice: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     var urlDraft by remember(workerUrl) { mutableStateOf(workerUrl) }
     val liftsList = remember(graph) { graph.lifts.values.toList() }
     val trailsList = remember(graph) { graph.trails.values.toList() }
@@ -548,138 +489,91 @@ fun ClosuresSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Closures & Settings", style = MaterialTheme.typography.headlineSmall)
-            ExpressiveMorphingTile(
-                label = "Done",
-                active = true,
-                onClick = onClose,
-                minHeight = 48.dp,
-                activeRadius = 24.dp,
-                activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
+            Text("Closures & settings", style = MaterialTheme.typography.headlineSmall, color = agy.textPrimary)
+            AgyButton(label = "Done", onClick = onClose, primary = true, minHeight = 40.dp)
         }
 
-        val (freshnessText, freshBg, freshFg) = when (status.freshness) {
-            StatusFreshness.FRESH -> Triple(
-                "Live Icecoast status is fresh",
-                MaterialTheme.colorScheme.secondaryContainer,
-                MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            StatusFreshness.STALE -> Triple(
-                "Status stale (>12h or prior day) — remote closures expired",
-                MaterialTheme.colorScheme.tertiaryContainer,
-                MaterialTheme.colorScheme.onTertiaryContainer,
-            )
-            StatusFreshness.NONE -> Triple(
-                "Offline manual mode (no cached remote status)",
-                MaterialTheme.colorScheme.surfaceContainerHigh,
-                MaterialTheme.colorScheme.onSurface,
-            )
+        val (freshText, freshDot, freshBg) = when (status.freshness) {
+            StatusFreshness.FRESH -> Triple("Live Icecoast status is fresh", agy.green, agy.tintGreen)
+            StatusFreshness.STALE -> Triple("Status stale (>12h or prior day) — remote closures expired", agy.amber, agy.tintAmber)
+            StatusFreshness.NONE -> Triple("Offline manual mode (no cached remote status)", agy.textMuted, agy.bgSidebar)
         }
-        Surface(color = freshBg, contentColor = freshFg, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-            Text(freshnessText, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
-        }
+        AgyStatusBanner(text = freshText, dotColor = freshDot, backgroundColor = freshBg)
 
-        TextField(
+        AgyTextField(
             value = urlDraft,
             onValueChange = { urlDraft = it; onSaveWorkerUrl(it) },
-            label = { Text("Status Worker URL") },
-            placeholder = { Text("https://skinav-api.ko6lvm.org") },
-            singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                focusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            modifier = Modifier.fillMaxWidth(),
+            label = "Status Worker URL",
+            placeholder = "https://skinav-api.ko6lvm.org",
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            ExpressiveMorphingTile(
-                label = if (isRefreshing) "Syncing…" else "Sync Status",
-                active = true,
-                enabled = !isRefreshing,
+            AgyButton(
+                label = if (isRefreshing) "Syncing…" else "Sync status",
                 onClick = onRefresh,
+                primary = true,
+                enabled = !isRefreshing,
                 modifier = Modifier.weight(1.2f),
-                minHeight = 48.dp,
-                activeRadius = 24.dp,
-                activeContainerColor = MaterialTheme.colorScheme.primary,
-                activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                minHeight = 44.dp,
             )
-            ExpressiveMorphingTile(
+            AgyButton(
                 label = "Reset",
-                active = false,
                 onClick = onClearManual,
                 modifier = Modifier.weight(0.75f),
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                minHeight = 44.dp,
             )
-            ExpressiveMorphingTile(
-                label = if (voiceEnabled) "Voice On" else "Voice Off",
+            AgyToggleTile(
+                label = if (voiceEnabled) "Voice on" else "Voice off",
                 active = voiceEnabled,
                 onClick = onToggleVoice,
                 modifier = Modifier.weight(0.95f),
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                minHeight = 44.dp,
             )
         }
         statusMessage?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(it, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            CrowdLevel.entries.forEach { c ->
-                ExpressiveMorphingTile(
-                    label = c.label.substringBefore(" "),
-                    subtitle = c.label.substringAfter(" ").trim('(', ')'),
-                    active = prefs.crowdLevel == c,
-                    onClick = { onUpdateCrowd(c) },
-                    modifier = Modifier.weight(1f),
-                    minHeight = 50.dp,
-                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
-        }
+        val crowdIdx = CrowdLevel.entries.indexOf(prefs.crowdLevel).coerceAtLeast(0)
+        AgySegmentedControl(
+            options = CrowdLevel.entries.map { it.label },
+            selectedIndex = crowdIdx,
+            onSelect = { idx -> onUpdateCrowd(CrowdLevel.entries[idx]) },
+        )
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
-        ) {
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Text(
                     "Lifts (manual toggles reset next morning)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp, start = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = agy.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
                 )
             }
             itemsIndexed(liftsList) { idx, lift ->
                 val isOpen = status.isLiftOpen(lift.statusKey)
+                val shape = when {
+                    liftsList.size == 1 -> RoundedCornerShape(11.dp)
+                    idx == 0 -> RoundedCornerShape(topStart = 11.dp, topEnd = 11.dp)
+                    idx == liftsList.lastIndex -> RoundedCornerShape(bottomStart = 11.dp, bottomEnd = 11.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
                 Surface(
-                    shape = groupedItemShape(idx, liftsList.size),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = shape,
+                    color = agy.bgSurface,
+                    border = BorderStroke(1.dp, agy.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(lift.name, style = MaterialTheme.typography.titleMedium)
+                            Text(lift.name, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
                             val reason = status.liftReasons[lift.statusKey]
                             if (reason != null) {
-                                Text(
-                                    reason,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Text(reason, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
                             }
                         }
                         Switch(checked = isOpen, onCheckedChange = { onToggleLift(lift.statusKey, it) })
@@ -689,27 +583,34 @@ fun ClosuresSheet(
             item {
                 Text(
                     "Runs",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 6.dp, start = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = agy.textSecondary,
+                    modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
                 )
             }
             itemsIndexed(trailsList) { idx, trail ->
                 val isOpen = status.isTrailOpen(trail.statusKey)
+                val shape = when {
+                    trailsList.size == 1 -> RoundedCornerShape(11.dp)
+                    idx == 0 -> RoundedCornerShape(topStart = 11.dp, topEnd = 11.dp)
+                    idx == trailsList.lastIndex -> RoundedCornerShape(bottomStart = 11.dp, bottomEnd = 11.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
                 Surface(
-                    shape = groupedItemShape(idx, trailsList.size),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = shape,
+                    color = agy.bgSurface,
+                    border = BorderStroke(1.dp, agy.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             DifficultyBadge(trail.difficulty)
                             Spacer(Modifier.width(10.dp))
-                            Text(trail.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(trail.name, style = MaterialTheme.typography.bodyLarge, color = agy.textPrimary)
                         }
                         Switch(checked = isOpen, onCheckedChange = { onToggleTrail(trail.statusKey, it) })
                     }
@@ -727,6 +628,7 @@ fun FlagIssueSheet(
     onExport: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     var selectedTag by remember { mutableStateOf(IssueTag.FLAT) }
     var note by remember { mutableStateOf("") }
     Column(
@@ -741,19 +643,13 @@ fun FlagIssueSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Flag Map Issue", style = MaterialTheme.typography.headlineSmall)
-            ExpressiveMorphingTile(
-                label = "Close",
-                active = false,
-                onClick = onClose,
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            )
+            Text("Flag map issue", style = MaterialTheme.typography.headlineSmall, color = agy.textPrimary)
+            AgyButton(label = "Close", onClick = onClose, minHeight = 40.dp)
         }
         Text(
             "Saves your current GPS + nearest trail locally for GeoJSON export.",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = agy.textSecondary,
         )
 
         FlowRow(
@@ -761,53 +657,37 @@ fun FlagIssueSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             IssueTag.entries.forEach { tag ->
-                ExpressiveMorphingTile(
+                AgyToggleTile(
                     label = tag.label,
                     active = selectedTag == tag,
                     onClick = { selectedTag = tag },
-                    minHeight = 48.dp,
-                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    minHeight = 44.dp,
                 )
             }
         }
 
-        TextField(
+        AgyTextField(
             value = note,
             onValueChange = { note = it },
-            label = { Text("Optional note") },
-            shape = RoundedCornerShape(24.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                focusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            modifier = Modifier.fillMaxWidth(),
+            label = "Optional note",
+            placeholder = "Describe the flat spot, signage, or closure…",
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            ExpressiveMorphingTile(
-                label = "Save Pin",
-                active = true,
+            AgyButton(
+                label = "Save pin",
                 onClick = {
                     onSaveFlag(selectedTag, note)
                     note = ""
                 },
+                primary = true,
                 modifier = Modifier.weight(1f),
-                minHeight = 54.dp,
-                activeRadius = 24.dp,
-                activeContainerColor = MaterialTheme.colorScheme.primary,
-                activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                minHeight = 48.dp,
             )
-            ExpressiveMorphingTile(
+            AgyButton(
                 label = "Export (${flags.size})",
-                active = false,
                 onClick = onExport,
-                minHeight = 54.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                inactiveContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                minHeight = 48.dp,
             )
         }
     }
@@ -818,6 +698,7 @@ fun RunsHistorySheet(
     runs: List<NavigatedRunRecord>,
     onClose: () -> Unit,
 ) {
+    val agy = LocalAgyPalette.current
     val fmt = remember {
         DateTimeFormatter.ofPattern("MMM d · HH:mm").withZone(ZoneId.of("America/Los_Angeles"))
     }
@@ -834,63 +715,44 @@ fun RunsHistorySheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Navigated Runs", style = MaterialTheme.typography.headlineSmall)
-            ExpressiveMorphingTile(
-                label = "Close",
-                active = false,
-                onClick = onClose,
-                minHeight = 48.dp,
-                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            )
+            Text("Navigated runs", style = MaterialTheme.typography.headlineSmall, color = agy.textPrimary)
+            AgyButton(label = "Close", onClick = onClose, minHeight = 40.dp)
         }
         Text(
             "Lightweight point-to-point log only (run alongside Slopes for full telemetry).",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = agy.textSecondary,
         )
-        if (runs.isEmpty()) {
-            Surface(
-                shape = ShapeDefaults.ExtraLarge,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            shape = RoundedCornerShape(11.dp),
+            color = agy.bgSurface,
+            border = BorderStroke(1.dp, agy.border),
+        ) {
+            if (runs.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "No navigated runs yet",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text("No navigated runs yet", style = MaterialTheme.typography.bodyMedium, color = agy.textSecondary)
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                itemsIndexed(runs) { idx, r ->
-                    Surface(
-                        shape = groupedItemShape(idx, runs.size),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            } else {
+                LazyColumn {
+                    itemsIndexed(runs) { idx, r ->
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 "Navigated Run: ${r.startLabel} → ${r.destinationLabel}",
                                 style = MaterialTheme.typography.titleMedium,
+                                color = agy.textPrimary,
                             )
                             if (r.viaSummary.isNotBlank()) {
-                                Text(
-                                    "Via ${r.viaSummary}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Text("Via ${r.viaSummary}", style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
                             }
                             Text(
                                 fmt.format(Instant.ofEpochMilli(r.endedAtMs)),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = agy.textMuted,
                             )
+                        }
+                        if (idx < runs.lastIndex) {
+                            HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
                         }
                     }
                 }
