@@ -315,12 +315,15 @@ async function main() {
         { name: 'SE OOB', target: [-119.90, 38.30], zoom: 20.0, expect: [BOUNDS.east, BOUNDS.south], expectZ: MAX_Z },
       ];
       const results = [];
-      const assertNear = (label, info, expectedLng, expectedLat, expectedZoom) => {
+      const assertNear = (label, info, expectedLng, expectedLat, expectedZoom, allowTerrainZoomOut = false) => {
         if (!info || !info.center) throw new Error(`${label}: missing debug info`);
         const dlng = Math.abs(info.center.lng - expectedLng);
         const dlat = Math.abs(info.center.lat - expectedLat);
         const dz = Math.abs(info.zoom - expectedZoom);
-        if (dlng >= 0.001 || dlat >= 0.001 || dz >= 0.02) {
+        const zoomOk = allowTerrainZoomOut
+          ? info.zoom >= MIN_Z - 0.02 && info.zoom <= expectedZoom + 0.02
+          : dz < 0.02;
+        if (dlng >= 0.001 || dlat >= 0.001 || !zoomOk) {
           throw new Error(
             `${label} failed: got (${info.center.lng.toFixed(5)}, ${info.center.lat.toFixed(5)}) z=${info.zoom.toFixed(3)}, expected (${expectedLng}, ${expectedLat}) z=${expectedZoom}`,
           );
@@ -342,7 +345,15 @@ async function main() {
         for (const c of oobCases) {
           window.SkiNavMap.setCamera({ center: c.target, zoom: c.zoom, pitch: mode.pitch, bearing: 202 });
           await window.SkiNavMap.waitIdle();
-          assertNear(`${mode.name} ${c.name}`, window.SkiNavMap.getDebugInfo(), c.expect[0], c.expect[1], c.expectZ);
+          // In 3D at maxZoom, MapLibre's _elevateCameraIfInsideTerrain zooms out to avoid clipping underground
+          assertNear(
+            `${mode.name} ${c.name}`,
+            window.SkiNavMap.getDebugInfo(),
+            c.expect[0],
+            c.expect[1],
+            c.expectZ,
+            mode.is3d && c.zoom > MAX_Z,
+          );
         }
       }
 
