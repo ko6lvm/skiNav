@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import org.ko6lvm.skinav.BuildConfig
 import org.ko6lvm.skinav.core.feedback.IssueTag
 import org.ko6lvm.skinav.core.feedback.MapIssueFlag
+import org.ko6lvm.skinav.core.model.Difficulty
 import org.ko6lvm.skinav.core.model.GeoMath
 import org.ko6lvm.skinav.core.model.LatLon
 import org.ko6lvm.skinav.core.nav.*
@@ -18,10 +19,25 @@ import org.ko6lvm.skinav.core.status.*
 import org.ko6lvm.skinav.data.AssetPackLoader
 import org.ko6lvm.skinav.data.LoadedResortPack
 import org.ko6lvm.skinav.data.LocalStore
+import org.ko6lvm.skinav.data.MapThemeMode
 import org.ko6lvm.skinav.data.StatusApiClient
 import org.ko6lvm.skinav.nav.NavigationForegroundService
 import org.ko6lvm.skinav.nav.VoiceAnnouncer
 import java.util.UUID
+
+data class InspectedFeature(
+    val kind: String,
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val routeNodeId: String,
+    val routeLabel: String,
+    val statusKey: String? = null,
+    val isLift: Boolean = false,
+    val isOpen: Boolean = true,
+    val difficulty: Difficulty? = null,
+    val badgeLabel: String? = null,
+)
 
 data class SkiNavUiState(
     val pack: LoadedResortPack,
@@ -32,7 +48,9 @@ data class SkiNavUiState(
     val statusMessage: String? = null,
     val voiceEnabled: Boolean = false,
     val headingUp: Boolean = false,
-    val is3dView: Boolean = false,
+    val is3dView: Boolean = true,
+    val mapThemeMode: MapThemeMode = MapThemeMode.AUTO,
+    val inspectedFeature: InspectedFeature? = null,
     val customStartNodeId: String? = null,
     val previewRoute: SkiRoute? = null,
     val activeNav: NavUpdate? = null,
@@ -66,6 +84,7 @@ class AppController(private val appContext: Context) {
             workerUrl = store.loadWorkerUrl(),
             voiceEnabled = store.loadVoiceEnabled(),
             is3dView = store.loadIs3dView(),
+            mapThemeMode = store.loadMapThemeMode(),
             runs = store.loadNavigatedRuns(),
             issueFlags = store.loadIssueFlags(),
         )
@@ -117,6 +136,101 @@ class AppController(private val appContext: Context) {
         _state.update { it.copy(is3dView = next) }
     }
 
+    fun setMapThemeMode(mode: MapThemeMode) {
+        store.saveMapThemeMode(mode)
+        _state.update { it.copy(mapThemeMode = mode) }
+    }
+
+    fun inspectFeature(kind: String, id: String) {
+        val st = _state.value.status
+        val inspected = when (kind) {
+            "poi" -> graph.pois[id]?.let { poi ->
+                InspectedFeature(
+                    kind = "poi",
+                    id = poi.id,
+                    title = poi.name,
+                    subtitle = poi.description,
+                    routeNodeId = poi.nodeId,
+                    routeLabel = poi.name,
+                    badgeLabel = poi.category.label,
+                )
+            }
+            "park" -> graph.terrainParks[id]?.let { park ->
+                InspectedFeature(
+                    kind = "park",
+                    id = park.id,
+                    title = park.name,
+                    subtitle = park.description,
+                    routeNodeId = park.accessNodeId,
+                    routeLabel = park.name,
+                    difficulty = park.difficulty,
+                    badgeLabel = "Park",
+                )
+            }
+            "lift" -> graph.lifts[id]?.let { lift ->
+                val open = st.isLiftOpen(lift.statusKey)
+                InspectedFeature(
+                    kind = "lift",
+                    id = lift.id,
+                    title = lift.name,
+                    subtitle = "${lift.type.label} · ${kotlin.math.round(lift.verticalM * 3.28084).toInt()} ft vert · ${if (open) "Open" else "Closed"}",
+                    routeNodeId = lift.baseNodeId,
+                    routeLabel = "${lift.name} Base",
+                    statusKey = lift.statusKey,
+                    isLift = true,
+                    isOpen = open,
+                    badgeLabel = "Lift",
+                )
+            }
+            else -> graph.trails[id]?.let { trail ->
+                val open = st.isTrailOpen(trail.statusKey)
+                val groomed = trail.statusKey in st.groomedTrails
+                val meta = buildList {
+                    add(trail.difficulty.label)
+                    add(if (open) "Open" else "Closed")
+                    if (groomed) add("Groomed")
+                    if (trail.isVillageSide) add("Village Side")
+                    add("${kotlin.math.round(trail.lengthM).toInt()} m")
+                }.joinToString(" · ")
+                InspectedFeature(
+                    kind = "trail",
+                    id = trail.id,
+                    title = trail.name,
+                    subtitle = meta,
+                    routeNodeId = trail.topNodeId,
+                    routeLabel = "Top of ${trail.name}",
+                    statusKey = trail.statusKey,
+                    isLift = false,
+                    isOpen = open,
+                    difficulty = trail.difficulty,
+                )
+            }
+        }
+        _state.update { it.copy(inspectedFeature = inspected) }
+    }
+
+    fun dismissInspect() {
+        _state.update { it.copy(inspectedFeature = null) }
+    }
+
+    fun routeToInspected() {
+        val f = _state.value.inspectedFeature ?: return
+        _state.update { it.copy(inspectedFeature = null) }
+        previewRouteTo(f.routeNodeId, f.routeLabel)
+    }
+
+    fun toggleInspectedClosed() {
+        val f = _state.value.inspectedFeature ?: return
+        val key = f.statusKey ?: return
+        val nextOpen = !f.isOpen
+        if (f.isLift) {
+            toggleLiftManual(key, nextOpen)
+        } else {
+            toggleTrailManual(key, nextOpen)
+        }
+        inspectFeature(f.kind, f.id)
+    }
+
     fun previewBackToLodge() {
         val lodge = graph.manifest.primaryLodgePoiId
         previewRouteTo(lodge, graph.pois[lodge]?.name ?: "Day Lodge")
@@ -142,6 +256,7 @@ class AppController(private val appContext: Context) {
         _state.update {
             it.copy(
                 status = merged,
+                inspectedFeature = null,
                 previewRoute = route,
                 snackbarMessage = if (route == null) "No open route matches current filters" else null,
             )
@@ -171,7 +286,7 @@ class AppController(private val appContext: Context) {
             voiceCue = null,
             completedRecord = null,
         )
-        _state.update { it.copy(previewRoute = null, activeNav = initialUpdate) }
+        _state.update { it.copy(previewRoute = null, inspectedFeature = null, activeNav = initialUpdate) }
         if (simulate && BuildConfig.DEBUG) {
             startSimulation(route)
         } else {

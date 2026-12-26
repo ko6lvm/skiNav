@@ -3,7 +3,7 @@
   "name": "Bear Valley Mountain Resort",
   "shortName": "Bear Valley",
   "schemaVersion": 1,
-  "packVersion": "2026.12.25-2",
+  "packVersion": "2026.12.25-3",
   "timezone": "America/Los_Angeles",
   "icecoastSlug": "bear-valley-mountain-resort",
   "isUpsideDown": true,
@@ -19,6 +19,19 @@
     "west": -120.074,
     "north": 38.506,
     "east": -120.032
+  },
+  "cameraBounds": {
+    "south": 38.464,
+    "west": -120.070,
+    "north": 38.503,
+    "east": -120.036
+  },
+  "defaultCamera": {
+    "lat": 38.4900,
+    "lon": -120.0505,
+    "bearing": 205.0,
+    "zoom": 13.9,
+    "pitch3d": 48.0
   },
   "osmBbox": {
     "south": 38.45,
@@ -202,6 +215,7 @@
     {
       "id": "park:cub-park",
       "name": "Cub Park",
+      "shortName": "Cub",
       "osmWayId": 1565059117,
       "difficulty": "green",
       "accessLiftId": "cub",
@@ -210,6 +224,7 @@
     {
       "id": "park:kodiak-park",
       "name": "Kodiak Park",
+      "shortName": "Kodiak",
       "trailName": "Ego Alley",
       "sliceStart": 0.15,
       "sliceEnd": 0.85,
@@ -220,6 +235,7 @@
     {
       "id": "park:rodeo-park",
       "name": "Rodeo Park",
+      "shortName": "Rodeo",
       "trailName": "Rodeo",
       "sliceStart": 0.12,
       "sliceEnd": 0.78,
@@ -227,6 +243,13 @@
       "accessLiftId": "super-cub",
       "description": "Progression features along Rodeo off Super Cub"
     }
+  ],
+  "zoneLabels": [
+    { "name": "Frontside", "lat": 38.4902, "lon": -120.0468 },
+    { "name": "Koala", "lat": 38.4902, "lon": -120.0410 },
+    { "name": "Grizzly Bowl", "lat": 38.4966, "lon": -120.0468 },
+    { "name": "Backside", "lat": 38.4835, "lon": -120.0598 },
+    { "name": "Village Side", "lat": 38.4738, "lon": -120.0528 }
   ],
   "explicitLiftConnectors": [
     {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packVersion": "2026.12.25-2",
+  "packVersion": "2026.12.25-3",
   "resortId": "bear-valley",
   "name": "Bear Valley Mountain Resort",
   "shortName": "Bear Valley",
@@ -20,6 +20,19 @@
     "north": 38.506,
     "east": -120.032
   },
+  "cameraBounds": {
+    "south": 38.464,
+    "west": -120.07,
+    "north": 38.503,
+    "east": -120.036
+  },
+  "defaultCamera": {
+    "lat": 38.49,
+    "lon": -120.0505,
+    "bearing": 205.0,
+    "zoom": 13.9,
+    "pitch3d": 48.0
+  },
   "stats": {
     "lifts": 9,
     "trails": 97,
@@ -31,14 +44,35 @@
   },
   "files": {
     "graph": "graph.json",
-    "hillshade": "map/hillshade.png",
-    "hillshadeBounds": "map/hillshade_bounds.json",
-    "demGrid": "map/dem_grid.json",
     "contours": "map/contours.geojson",
     "trails": "map/trails.geojson",
     "lifts": "map/lifts.geojson",
     "pois": "map/pois.geojson",
     "zones": "map/zones.geojson",
-    "parks": "map/parks.geojson"
+    "parks": "map/parks.geojson",
+    "forestCanopy": "map/forest_canopy.geojson",
+    "rockCliffs": "map/rock_cliffs.geojson",
+    "pisteClearings": "map/piste_clearings.geojson",
+    "resortBoundary": "map/resort_boundary.geojson",
+    "context": "map/context.geojson"
+  },
+  "demPyramid": {
+    "minZoom": 12,
+    "maxZoom": 14,
+    "tileCount": 40,
+    "totalBytes": 2890053,
+    "quantMask": "0xF0",
+    "bounds": {
+      "south": 38.41876750497557,
+      "west": -120.12737900098257,
+      "north": 38.54823249502443,
+      "east": -119.97862099901742
+    },
+    "highResBounds": {
+      "south": 38.44590700199023,
+      "west": -120.09295160039302,
+      "north": 38.52109299800977,
+      "east": -120.01304839960697
+    }
   }
 }

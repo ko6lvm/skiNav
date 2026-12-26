@@ -1,0 +1,156 @@
+{
+  "chevron-down-iris": {
+    "height": 13,
+    "pixelRatio": 1,
+    "width": 13,
+    "x": 196,
+    "y": 2
+  },
+  "chevron-down-iris-dark": {
+    "height": 13,
+    "pixelRatio": 1,
+    "width": 13,
+    "x": 211,
+    "y": 2
+  },
+  "chevron-up-light": {
+    "height": 12,
+    "pixelRatio": 1,
+    "width": 12,
+    "x": 166,
+    "y": 2
+  },
+  "chevron-up-red": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 180,
+    "y": 2
+  },
+  "chevron-up-slate": {
+    "height": 12,
+    "pixelRatio": 1,
+    "width": 12,
+    "x": 152,
+    "y": 2
+  },
+  "diff-black": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 34,
+    "y": 2
+  },
+  "diff-black-dark": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 50,
+    "y": 2
+  },
+  "diff-blue": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 18,
+    "y": 2
+  },
+  "diff-double-black": {
+    "height": 20,
+    "pixelRatio": 1,
+    "width": 20,
+    "x": 66,
+    "y": 2
+  },
+  "diff-green": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 2,
+    "y": 2
+  },
+  "lift-pylon": {
+    "height": 6,
+    "pixelRatio": 1,
+    "width": 6,
+    "x": 136,
+    "y": 2
+  },
+  "lift-pylon-dark": {
+    "height": 6,
+    "pixelRatio": 1,
+    "width": 6,
+    "x": 144,
+    "y": 2
+  },
+  "lift-station": {
+    "height": 11,
+    "pixelRatio": 1,
+    "width": 11,
+    "x": 110,
+    "y": 2
+  },
+  "lift-station-dark": {
+    "height": 11,
+    "pixelRatio": 1,
+    "width": 11,
+    "x": 123,
+    "y": 2
+  },
+  "park-badge": {
+    "height": 20,
+    "pixelRatio": 1,
+    "width": 20,
+    "x": 88,
+    "y": 2
+  },
+  "peak-tri": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 226,
+    "y": 2
+  },
+  "peak-tri-dark": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 2,
+    "y": 24
+  },
+  "poi-lodge": {
+    "height": 20,
+    "pixelRatio": 1,
+    "width": 20,
+    "x": 18,
+    "y": 24
+  },
+  "poi-lodge-dark": {
+    "height": 20,
+    "pixelRatio": 1,
+    "width": 20,
+    "x": 40,
+    "y": 24
+  },
+  "poi-patrol": {
+    "height": 18,
+    "pixelRatio": 1,
+    "width": 18,
+    "x": 62,
+    "y": 24
+  },
+  "poi-sub": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 82,
+    "y": 24
+  },
+  "poi-sub-dark": {
+    "height": 14,
+    "pixelRatio": 1,
+    "width": 14,
+    "x": 98,
+    "y": 24
+  }
+}

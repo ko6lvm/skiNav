@@ -90,7 +90,7 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             self.assertTrue(p.is_file(), f"Missing asset {rel}")
             self.assertGreater(p.stat().st_size, 0, f"Empty asset {rel}")
 
-    def test_terrain_parks_and_dem_grid_bundled(self) -> None:
+    def test_terrain_parks_dem_pyramid_and_styles_bundled(self) -> None:
         parks = self.graph.get("terrainParks", [])
         node_ids = {n["id"] for n in self.graph["nodes"]}
         park_names = {p["name"] for p in parks}
@@ -99,15 +99,42 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
         self.assertIn("Rodeo Park", park_names)
         for p in parks:
             self.assertIn(p["accessNodeId"], node_ids)
+            self.assertTrue(p.get("shortName"))
 
         parks_fc = json.loads((PACK_DIR / "map" / "parks.geojson").read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(parks_fc["features"]), 3)
+        zone_feats = [f for f in parks_fc["features"] if f["properties"].get("kind") == "zone"]
+        label_feats = [f for f in parks_fc["features"] if f["properties"].get("kind") == "label"]
+        self.assertGreaterEqual(len(zone_feats), 3)
+        self.assertGreaterEqual(len(label_feats), 3)
 
-        dem_grid = json.loads((PACK_DIR / "map" / "dem_grid.json").read_text(encoding="utf-8"))
-        self.assertEqual(dem_grid["rows"], 84)
-        self.assertEqual(dem_grid["cols"], 72)
-        self.assertEqual(len(dem_grid["elevations"]), 84)
-        self.assertEqual(len(dem_grid["elevations"][0]), 72)
+        # New vectorized landcover & context GeoJSON layers
+        for fname in (
+            "forest_canopy.geojson",
+            "rock_cliffs.geojson",
+            "piste_clearings.geojson",
+            "resort_boundary.geojson",
+            "context.geojson",
+            "contours.geojson",
+        ):
+            fc = json.loads((PACK_DIR / "map" / fname).read_text(encoding="utf-8"))
+            self.assertGreater(len(fc["features"]), 0, f"Empty GeoJSON {fname}")
+
+        # Quantized z12-z14 DEM pyramid
+        dem_dir = PACK_DIR / "map" / "dem"
+        for z in ("12", "13", "14"):
+            tiles = list((dem_dir / z).rglob("*.png"))
+            self.assertGreater(len(tiles), 0, f"Missing DEM tiles for z{z}")
+
+        # Offline MapLibre GL JS styles, sprites, and glyphs
+        web_map = ROOT.parent / "android" / "app" / "src" / "main" / "assets" / "map"
+        for name in ("style.light.json", "style.dark.json", "sprites/sprite.png", "sprites/sprite@2x.png"):
+            p = web_map / name
+            self.assertTrue(p.is_file(), f"Missing web map asset {name}")
+            self.assertGreater(p.stat().st_size, 0)
+        for mode in ("light", "dark"):
+            style = json.loads((web_map / f"style.{mode}.json").read_text(encoding="utf-8"))
+            self.assertEqual(style["terrain"]["source"], "dem")
+            self.assertIn("sky", style)
 
 
 if __name__ == "__main__":

@@ -199,6 +199,81 @@ def _slice_polyline_by_fraction(
     return out if len(out) >= 2 else list(coords)
 
 
+def _buffer_polyline_to_polygon(
+    coords_latlon: list[tuple[float, float]],
+    half_width_m: float,
+    cap_steps: int = 5,
+) -> list[list[float]]:
+    """Build a simple rounded-end capsule polygon [[lon, lat], ...] around a polyline."""
+    if len(coords_latlon) < 2:
+        return []
+    ref_lat = sum(p[0] for p in coords_latlon) / len(coords_latlon)
+    ref_lon = sum(p[1] for p in coords_latlon) / len(coords_latlon)
+    proj = LocalProj(ref_lat, ref_lon)
+    xy = [proj.to_xy(la, lo) for la, lo in coords_latlon]
+    clean: list[tuple[float, float]] = [xy[0]]
+    for pt in xy[1:]:
+        if math.hypot(pt[0] - clean[-1][0], pt[1] - clean[-1][1]) > 0.5:
+            clean.append(pt)
+    if len(clean) < 2:
+        return []
+
+    left: list[tuple[float, float]] = []
+    right: list[tuple[float, float]] = []
+    n = len(clean)
+    seg_n: list[tuple[float, float]] = []
+    for i in range(n - 1):
+        dx = clean[i + 1][0] - clean[i][0]
+        dy = clean[i + 1][1] - clean[i][1]
+        l = max(1e-6, math.hypot(dx, dy))
+        seg_n.append((-dy / l, dx / l))
+
+    for i in range(n):
+        if i == 0:
+            nx, ny = seg_n[0]
+        elif i == n - 1:
+            nx, ny = seg_n[-1]
+        else:
+            ax = seg_n[i - 1][0] + seg_n[i][0]
+            ay = seg_n[i - 1][1] + seg_n[i][1]
+            al = math.hypot(ax, ay)
+            if al < 1e-4:
+                nx, ny = seg_n[i]
+            else:
+                ax /= al
+                ay /= al
+                dot = max(0.5, ax * seg_n[i][0] + ay * seg_n[i][1])
+                miter = min(2.0, 1.0 / dot)
+                nx, ny = ax * miter, ay * miter
+        left.append((clean[i][0] + nx * half_width_m, clean[i][1] + ny * half_width_m))
+        right.append((clean[i][0] - nx * half_width_m, clean[i][1] - ny * half_width_m))
+
+    # End cap around last point
+    edx = clean[-1][0] - clean[-2][0]
+    edy = clean[-1][1] - clean[-2][1]
+    e_ang = math.atan2(edy, edx)
+    end_cap: list[tuple[float, float]] = []
+    for k in range(1, cap_steps):
+        ang = e_ang + math.pi * 0.5 - (math.pi * k / cap_steps)
+        end_cap.append((clean[-1][0] + math.cos(ang) * half_width_m, clean[-1][1] + math.sin(ang) * half_width_m))
+
+    # Start cap around first point
+    sdx = clean[1][0] - clean[0][0]
+    sdy = clean[1][1] - clean[0][1]
+    s_ang = math.atan2(sdy, sdx)
+    start_cap: list[tuple[float, float]] = []
+    for k in range(1, cap_steps):
+        ang = s_ang - math.pi * 0.5 - (math.pi * k / cap_steps)
+        start_cap.append((clean[0][0] + math.cos(ang) * half_width_m, clean[0][1] + math.sin(ang) * half_width_m))
+
+    ring_xy = left + end_cap + list(reversed(right)) + start_cap
+    ring_ll = [proj.to_latlon(x, y) for x, y in ring_xy]
+    coords = [[round(lo, 6), round(la, 6)] for la, lo in ring_ll]
+    if coords and coords[0] != coords[-1]:
+        coords.append(coords[0])
+    return coords
+
+
 def build_resort_pack(
     parsed_osm: dict[str, Any],
     dem: DemGrid,
@@ -301,6 +376,7 @@ def build_resort_pack(
                 "isBowl": nk in bowl_set or nk_osm in bowl_set,
                 "isGlade": nk in glade_set or nk_osm in glade_set,
                 "isMogul": (grooming == "mogul") or (nk in mogul_set) or (nk_osm in mogul_set),
+                "grooming": grooming or "",
                 "isAreaSpine": False,
                 "nodes": gids,
             }
@@ -347,6 +423,7 @@ def build_resort_pack(
                         "isBowl": True,
                         "isGlade": nk in glade_set,
                         "isMogul": nk in mogul_set,
+                        "grooming": "",
                         "isAreaSpine": True,
                         "nodes": [top_nid, bot_nid],
                     }
@@ -530,6 +607,12 @@ def build_resort_pack(
                 seg_start = k
 
         full_coords = [node_coords[n] for n in gids]
+        full_len_m = sum(
+            haversine_m(full_coords[i][0], full_coords[i][1], full_coords[i + 1][0], full_coords[i + 1][1])
+            for i in range(len(full_coords) - 1)
+        )
+        groom_str = rw.get("grooming", "")
+        label_rank = 1 if (not rw["isVillageSide"] and (groom_str == "classic" or full_len_m >= 420.0)) else 2
         trail_features.append(
             {
                 "type": "Feature",
@@ -538,11 +621,15 @@ def build_resort_pack(
                     "name": rw["name"],
                     "statusKey": rw["statusKey"],
                     "difficulty": rw["difficulty"],
+                    "grooming": groom_str,
+                    "labelRank": label_rank,
+                    "lengthM": round(full_len_m, 1),
                     "isVillageSide": rw["isVillageSide"],
                     "isBowl": rw["isBowl"],
                     "isGlade": rw["isGlade"],
                     "isMogul": rw["isMogul"],
                     "isAreaSpine": rw["isAreaSpine"],
+                    "isClosed": False,
                     "osmWayId": rw["osmWayId"],
                 },
                 "geometry": {
@@ -695,17 +782,26 @@ def build_resort_pack(
         lifts_info.append(info)
         lift_by_id[spec["id"]] = info
 
+        lift_label = (
+            f"{spec['name']} · {info['occupancy']}"
+            if info["type"] != "magic_carpet"
+            else spec["name"]
+        )
+        lift_rank = 1 if info["type"] in ("detachable_chair", "fixed_chair", "gondola") else 2
         lift_features.append(
             {
                 "type": "Feature",
                 "properties": {
                     "id": spec["id"],
                     "name": spec["name"],
+                    "labelText": lift_label,
+                    "labelRank": lift_rank,
                     "statusKey": spec["id"],
                     "type": spec["type"],
                     "occupancy": info["occupancy"],
                     "durationSec": info["durationSec"],
                     "verticalM": info["verticalM"],
+                    "isClosed": False,
                 },
                 "geometry": {
                     "type": "LineString",
@@ -801,15 +897,31 @@ def build_resort_pack(
             "description": p.get("description", ""),
         }
         pois_info.append(poi)
+        ele_ft = int(round(node_ele[gid] * 3.28084))
+        is_tier1 = pid == overrides["primaryLodgePoiId"] or p["category"] == "summit"
+        if pid == overrides["primaryLodgePoiId"]:
+            short_label = f"Day Lodge · {ele_ft:,}'"
+        elif p["category"] == "summit":
+            short_label = f"Mt. Reba · {ele_ft:,}'"
+        else:
+            short_label = {
+                "parking": "Parking",
+                "shuttle": "Shuttle",
+                "restroom": "WC",
+                "patrol": "Patrol",
+                "food": "Food",
+            }.get(p["category"], p["name"][:12])
         poi_features.append(
             {
                 "type": "Feature",
                 "properties": {
                     "id": pid,
                     "name": p["name"],
+                    "shortLabel": short_label,
                     "category": p["category"],
+                    "tier": 1 if is_tier1 else 2,
                     "eleM": node_ele[gid],
-                    "eleFt": int(round(node_ele[gid] * 3.28084)),
+                    "eleFt": ele_ft,
                     "description": p.get("description", ""),
                 },
                 "geometry": {
@@ -902,6 +1014,7 @@ def build_resort_pack(
     def _emit_terrain_park(
         park_id: str,
         name: str,
+        short_name: str,
         difficulty: str,
         coords_latlon: list[tuple[float, float]],
         is_area: bool,
@@ -919,26 +1032,69 @@ def build_resort_pack(
         else:
             access_node_id = overrides["primaryLodgePoiId"]
 
+        common_props = {
+            "id": park_id,
+            "name": name,
+            "shortName": short_name,
+            "difficulty": difficulty,
+            "accessNodeId": access_node_id,
+            "description": description,
+            "featureType": "terrain_park",
+        }
+
         if is_area:
             ring = coords_latlon[:-1] if coords_latlon[0] == coords_latlon[-1] and len(coords_latlon) > 3 else coords_latlon
             label_lat = sum(pt[0] for pt in ring) / len(ring)
             label_lon = sum(pt[1] for pt in ring) / len(ring)
-            geom: dict[str, Any] = {
-                "type": "Polygon",
-                "coordinates": [[[round(lo, 6), round(la, 6)] for la, lo in coords_latlon]],
-            }
+            park_features.append(
+                {
+                    "type": "Feature",
+                    "properties": {**common_props, "kind": "zone"},
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[round(lo, 6), round(la, 6)] for la, lo in coords_latlon]],
+                    },
+                }
+            )
         else:
             label_lat, label_lon = _interp_polyline_point(coords_latlon, 0.5)
-            geom = {
-                "type": "LineString",
-                "coordinates": [[round(lo, 6), round(la, 6)] for la, lo in coords_latlon],
+            zone_ring = _buffer_polyline_to_polygon(coords_latlon, half_width_m=15.0)
+            if len(zone_ring) >= 4:
+                park_features.append(
+                    {
+                        "type": "Feature",
+                        "properties": {**common_props, "kind": "zone"},
+                        "geometry": {"type": "Polygon", "coordinates": [zone_ring]},
+                    }
+                )
+            park_features.append(
+                {
+                    "type": "Feature",
+                    "properties": {**common_props, "kind": "centerline"},
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[round(lo, 6), round(la, 6)] for la, lo in coords_latlon],
+                    },
+                }
+            )
+
+        park_features.append(
+            {
+                "type": "Feature",
+                "properties": {**common_props, "kind": "label"},
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [round(label_lon, 6), round(label_lat, 6)],
+                },
             }
+        )
 
         label_ele = round(ele_of(label_lat, label_lon), 1)
         terrain_parks_out.append(
             {
                 "id": park_id,
                 "name": name,
+                "shortName": short_name,
                 "difficulty": difficulty,
                 "accessNodeId": access_node_id,
                 "lat": round(label_lat, 6),
@@ -947,24 +1103,11 @@ def build_resort_pack(
                 "description": description,
             }
         )
-        park_features.append(
-            {
-                "type": "Feature",
-                "properties": {
-                    "id": park_id,
-                    "name": name,
-                    "difficulty": difficulty,
-                    "accessNodeId": access_node_id,
-                    "description": description,
-                    "featureType": "terrain_park",
-                },
-                "geometry": geom,
-            }
-        )
 
     for cfg in overrides.get("terrainParks", []):
         p_id = cfg["id"]
         p_name = cfg["name"]
+        p_short = cfg.get("shortName") or p_name.replace(" Park", "").strip()
         p_diff = cfg.get("difficulty", "blue")
         p_lift = cfg.get("accessLiftId")
         p_desc = cfg.get("description", "")
@@ -988,7 +1131,7 @@ def build_resort_pack(
             coords_latlon = [(float(pt[0]), float(pt[1])) for pt in cfg["coords"]]
 
         if coords_latlon and len(coords_latlon) >= 2:
-            _emit_terrain_park(p_id, p_name, p_diff, coords_latlon, is_area, p_lift, p_desc)
+            _emit_terrain_park(p_id, p_name, p_short, p_diff, coords_latlon, is_area, p_lift, p_desc)
 
     for sp in osm_snow_parks:
         wid = int(sp["id"])
@@ -996,12 +1139,13 @@ def build_resort_pack(
             continue
         tags = sp.get("tags", {})
         p_name = tags.get("name", f"Terrain Park {wid}")
+        p_short = p_name.replace(" Park", "").strip() or p_name
         p_slug = canon_slug(p_name)
         p_id = f"park:{p_slug}" if f"park:{p_slug}" not in used_park_ids else f"park:{p_slug}-{wid}"
         raw_diff = tags.get("piste:difficulty", "").lower()
         p_diff = OSM_DIFFICULTY_MAP.get(raw_diff, "blue")
         coords_latlon = [osm_nodes[nid] for nid in sp["nodes"]]
-        _emit_terrain_park(p_id, p_name, p_diff, coords_latlon, bool(sp.get("is_area", False)), None, "Terrain park")
+        _emit_terrain_park(p_id, p_name, p_short, p_diff, coords_latlon, bool(sp.get("is_area", False)), None, "Terrain park")
 
     # --- 8. Finalize nodes list (only keep nodes referenced by edges or POIs) ---
     used_nodes = {p["nodeId"] for p in pois_info}
@@ -1042,6 +1186,8 @@ def build_resort_pack(
         "primaryLodgePoiId": overrides["primaryLodgePoiId"],
         "defaultHours": overrides["defaultHours"],
         "bbox": overrides["bbox"],
+        "cameraBounds": overrides.get("cameraBounds", overrides["bbox"]),
+        "defaultCamera": overrides.get("defaultCamera", {}),
         "stats": {
             "lifts": len(lifts_info),
             "trails": len(trails_out),
@@ -1053,15 +1199,17 @@ def build_resort_pack(
         },
         "files": {
             "graph": "graph.json",
-            "hillshade": "map/hillshade.png",
-            "hillshadeBounds": "map/hillshade_bounds.json",
-            "demGrid": "map/dem_grid.json",
             "contours": "map/contours.geojson",
             "trails": "map/trails.geojson",
             "lifts": "map/lifts.geojson",
             "pois": "map/pois.geojson",
             "zones": "map/zones.geojson",
             "parks": "map/parks.geojson",
+            "forestCanopy": "map/forest_canopy.geojson",
+            "rockCliffs": "map/rock_cliffs.geojson",
+            "pisteClearings": "map/piste_clearings.geojson",
+            "resortBoundary": "map/resort_boundary.geojson",
+            "context": "map/context.geojson",
         },
     }
 

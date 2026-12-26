@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,10 +22,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.ko6lvm.skinav.core.nav.NavMotionState
@@ -32,10 +36,11 @@ import org.ko6lvm.skinav.core.routing.ClosingWarningLevel
 import org.ko6lvm.skinav.core.routing.CrowdLevel
 import org.ko6lvm.skinav.core.routing.NavAction
 import org.ko6lvm.skinav.core.status.StatusFreshness
+import org.ko6lvm.skinav.data.MapThemeMode
 import org.ko6lvm.skinav.state.AppController
+import org.ko6lvm.skinav.state.InspectedFeature
 import org.ko6lvm.skinav.ui.components.*
-import org.ko6lvm.skinav.ui.map.SkiMapCanvas
-import org.ko6lvm.skinav.ui.map.SkiTerrain3dCanvas
+import org.ko6lvm.skinav.ui.map.SkiWebMapCanvas
 import org.ko6lvm.skinav.ui.theme.LocalAgyPalette
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -55,7 +60,10 @@ fun MainScreen(controller: AppController) {
     val state by controller.state.collectAsState()
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var pullDownExpanded by remember { mutableStateOf(false) }
-    var recenterToken by remember { mutableIntStateOf(0) }
+    var fitRouteToken by remember { mutableIntStateOf(0) }
+    var compassToken by remember { mutableIntStateOf(0) }
+    var locateToken by remember { mutableIntStateOf(0) }
+    var liveBearingDeg by remember { mutableDoubleStateOf(205.0) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -78,70 +86,49 @@ fun MainScreen(controller: AppController) {
 
     val activeRoute = state.activeNav?.route ?: state.previewRoute
     val isPreviewSheetVisible = state.previewRoute != null && state.activeNav == null
+    val inspected = state.inspectedFeature
+    val effectiveMapDark = when (state.mapThemeMode) {
+        MapThemeMode.AUTO -> agy.isDark
+        MapThemeMode.DAY -> false
+        MapThemeMode.DUSK -> true
+    }
+    val openLifts = state.pack.graph.lifts.values.count { state.status.isLiftOpen(it.statusKey) }
+    val totalLifts = state.pack.graph.lifts.size
+
+    val bottomPaddingDp = when {
+        isPreviewSheetVisible -> 300f
+        inspected != null && state.activeNav == null -> 210f
+        else -> 92f
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(agy.bgCanvas)) {
-        if (state.is3dView) {
-            SkiTerrain3dCanvas(
-                pack = state.pack,
-                status = state.status,
-                activeRoute = activeRoute,
-                gpsFix = state.lastGpsFix,
-                issueFlags = state.issueFlags,
-                headingUp = state.headingUp,
-                isPreviewSheetVisible = isPreviewSheetVisible,
-                recenterToken = recenterToken,
-                onFeatureTap = { nodeId, label ->
-                    if (!pullDownExpanded) {
-                        controller.previewRouteTo(nodeId, label)
-                    }
-                },
-            )
-        } else {
-            SkiMapCanvas(
-                pack = state.pack,
-                status = state.status,
-                activeRoute = activeRoute,
-                gpsFix = state.lastGpsFix,
-                issueFlags = state.issueFlags,
-                headingUp = state.headingUp,
-                isPreviewSheetVisible = isPreviewSheetVisible,
-                recenterToken = recenterToken,
-                onFeatureTap = { nodeId, label ->
-                    if (!pullDownExpanded) {
-                        controller.previewRouteTo(nodeId, label)
-                    }
-                },
-            )
-        }
-
-        // Right-edge AgyRemote map controls (3D/2D toggle + Fit route)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(
-                    end = 12.dp,
-                    bottom = if (isPreviewSheetVisible) 316.dp else 88.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            if (activeRoute != null) {
-                AgyButton(
-                    label = "Fit",
-                    onClick = { recenterToken++ },
-                    modifier = Modifier.width(64.dp),
-                    minHeight = 48.dp,
-                )
-            }
-            AgyToggleTile(
-                label = if (state.is3dView) "3D" else "2D",
-                active = state.is3dView,
-                onClick = controller::toggle3dView,
-                modifier = Modifier.width(64.dp),
-                minHeight = 48.dp,
-            )
-        }
+        SkiWebMapCanvas(
+            pack = state.pack,
+            status = state.status,
+            activeRoute = activeRoute,
+            gpsFix = state.lastGpsFix,
+            issueFlags = state.issueFlags,
+            headingUp = state.headingUp,
+            is3dView = state.is3dView,
+            isDarkMap = effectiveMapDark,
+            allowVillageSide = state.prefs.allowVillageSide,
+            topPaddingDp = if (state.activeNav != null) 185f else 96f,
+            bottomPaddingDp = bottomPaddingDp,
+            fitRouteToken = fitRouteToken,
+            compassToken = compassToken,
+            locateToken = locateToken,
+            onFeatureTap = { kind, id ->
+                if (!pullDownExpanded) {
+                    controller.inspectFeature(kind, id)
+                }
+            },
+            onBlankTap = {
+                if (!pullDownExpanded) {
+                    controller.dismissInspect()
+                }
+            },
+            onCameraBearing = { b -> liveBearingDeg = b },
+        )
 
         if (scrimAlpha > 0.01f) {
             Box(
@@ -153,6 +140,43 @@ fun MainScreen(controller: AppController) {
                         indication = null,
                         onClick = { pullDownExpanded = false },
                     ),
+            )
+        }
+
+        // Right-edge AgyRemote map rail (Compass, 3D/2D, Fit/Loc)
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(
+                    end = 12.dp,
+                    bottom = when {
+                        isPreviewSheetVisible -> 316.dp
+                        inspected != null && state.activeNav == null -> 216.dp
+                        else -> 88.dp
+                    },
+                ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            CompassButton(
+                bearingDeg = liveBearingDeg,
+                onClick = { compassToken++ },
+            )
+            AgyToggleTile(
+                label = if (state.is3dView) "3D" else "2D",
+                active = state.is3dView,
+                onClick = controller::toggle3dView,
+                modifier = Modifier.width(64.dp),
+                minHeight = 48.dp,
+            )
+            AgyButton(
+                label = if (activeRoute != null) "Fit" else "◎",
+                onClick = {
+                    if (activeRoute != null) fitRouteToken++ else locateToken++
+                },
+                modifier = Modifier.width(64.dp),
+                minHeight = 48.dp,
             )
         }
 
@@ -192,16 +216,15 @@ fun MainScreen(controller: AppController) {
                 statusFreshness = state.status.freshness,
                 isRefreshing = state.isRefreshingStatus,
                 headingUp = state.headingUp,
-                is3dView = state.is3dView,
                 voiceEnabled = state.voiceEnabled,
                 allowVillageSide = state.prefs.allowVillageSide,
                 crowdLevel = state.prefs.crowdLevel,
+                mapThemeMode = state.mapThemeMode,
                 onBackToLodge = {
                     pullDownExpanded = false
                     controller.previewBackToLodge()
                 },
                 onToggleHeadingUp = controller::toggleHeadingUp,
-                onToggle3dView = controller::toggle3dView,
                 onToggleVoice = controller::toggleVoice,
                 onSyncStatus = controller::refreshRemoteStatus,
                 onToggleVillageSide = {
@@ -209,6 +232,11 @@ fun MainScreen(controller: AppController) {
                 },
                 onSelectCrowd = { c ->
                     controller.updatePreferences { it.copy(crowdLevel = c) }
+                },
+                onSelectMapTheme = controller::setMapThemeMode,
+                onOpenFlagIssue = {
+                    pullDownExpanded = false
+                    sheet = ActiveSheet.FLAG_ISSUE
                 },
                 onOpenAllClosures = {
                     pullDownExpanded = false
@@ -243,25 +271,43 @@ fun MainScreen(controller: AppController) {
                 }
             }
         } else {
-            AgyBottomDock(
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 12.dp),
-                runCount = state.runs.size,
-                onWhereTo = {
-                    pullDownExpanded = false
-                    sheet = ActiveSheet.DESTINATIONS
-                },
-                onFlag = {
-                    pullDownExpanded = false
-                    sheet = ActiveSheet.FLAG_ISSUE
-                },
-                onRuns = {
-                    pullDownExpanded = false
-                    sheet = ActiveSheet.RUNS
-                },
-            )
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (inspected != null && active == null) {
+                    FeatureInspectCard(
+                        feature = inspected,
+                        onRouteHere = controller::routeToInspected,
+                        onToggleClosed = controller::toggleInspectedClosed,
+                        onDismiss = controller::dismissInspect,
+                    )
+                }
+                AgyBottomDock(
+                    openLifts = openLifts,
+                    totalLifts = totalLifts,
+                    runCount = state.runs.size,
+                    onWhereTo = {
+                        pullDownExpanded = false
+                        controller.dismissInspect()
+                        sheet = ActiveSheet.DESTINATIONS
+                    },
+                    onLifts = {
+                        pullDownExpanded = false
+                        controller.dismissInspect()
+                        sheet = ActiveSheet.CLOSURES
+                    },
+                    onRuns = {
+                        pullDownExpanded = false
+                        controller.dismissInspect()
+                        sheet = ActiveSheet.RUNS
+                    },
+                )
+            }
         }
 
         SnackbarHost(
@@ -333,6 +379,133 @@ fun MainScreen(controller: AppController) {
 }
 
 @Composable
+private fun CompassButton(
+    bearingDeg: Double,
+    onClick: () -> Unit,
+) {
+    val agy = LocalAgyPalette.current
+    val view = LocalView.current
+    Surface(
+        modifier = Modifier
+            .size(width = 64.dp, height = 48.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .clickable {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onClick()
+            },
+        shape = RoundedCornerShape(11.dp),
+        color = agy.bgSurface,
+        border = BorderStroke(1.dp, agy.border),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = "↑",
+                color = agy.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.graphicsLayer {
+                    rotationZ = (-bearingDeg).toFloat()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeatureInspectCard(
+    feature: InspectedFeature,
+    onRouteHere: () -> Unit,
+    onToggleClosed: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val agy = LocalAgyPalette.current
+    val parkBg = if (agy.isDark) Color(0xFF2D1E14) else Color(0xFFFFF1E6)
+    val parkFg = Color(0xFFEA580C)
+
+    Surface(
+        color = agy.bgSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, agy.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (feature.difficulty != null) {
+                    DifficultyBadge(feature.difficulty)
+                }
+                if (feature.badgeLabel != null) {
+                    val (bg, fg) = when (feature.kind) {
+                        "park" -> parkBg to parkFg
+                        "lift" -> agy.tintRed to agy.red
+                        else -> agy.tintPurple to agy.accent
+                    }
+                    Text(
+                        text = feature.badgeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = fg,
+                        modifier = Modifier
+                            .background(bg, RoundedCornerShape(999.dp))
+                            .border(1.dp, agy.borderSubtle, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = feature.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = agy.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = feature.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = agy.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                AgyButton(
+                    label = "×",
+                    onClick = onDismiss,
+                    minHeight = 40.dp,
+                    modifier = Modifier.width(44.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AgyButton(
+                    label = "Route here",
+                    onClick = onRouteHere,
+                    primary = true,
+                    modifier = Modifier.weight(1.2f),
+                    minHeight = 44.dp,
+                )
+                if (feature.statusKey != null) {
+                    AgyButton(
+                        label = if (feature.isOpen) "Mark closed" else "Reopen",
+                        onClick = onToggleClosed,
+                        danger = feature.isOpen,
+                        modifier = Modifier.weight(1f),
+                        minHeight = 44.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AgyPullDownPanel(
     modifier: Modifier = Modifier,
     expanded: Boolean,
@@ -340,17 +513,18 @@ private fun AgyPullDownPanel(
     statusFreshness: StatusFreshness,
     isRefreshing: Boolean,
     headingUp: Boolean,
-    is3dView: Boolean,
     voiceEnabled: Boolean,
     allowVillageSide: Boolean,
     crowdLevel: CrowdLevel,
+    mapThemeMode: MapThemeMode,
     onBackToLodge: () -> Unit,
     onToggleHeadingUp: () -> Unit,
-    onToggle3dView: () -> Unit,
     onToggleVoice: () -> Unit,
     onSyncStatus: () -> Unit,
     onToggleVillageSide: () -> Unit,
     onSelectCrowd: (CrowdLevel) -> Unit,
+    onSelectMapTheme: (MapThemeMode) -> Unit,
+    onOpenFlagIssue: () -> Unit,
     onOpenAllClosures: () -> Unit,
 ) {
     val agy = LocalAgyPalette.current
@@ -396,7 +570,7 @@ private fun AgyPullDownPanel(
                     color = if (expanded) agy.tintPurple else chipBg,
                     border = BorderStroke(1.dp, if (expanded) agy.accent else agy.border),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(CircleShape)
                         .clickable {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -404,7 +578,7 @@ private fun AgyPullDownPanel(
                         },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -420,6 +594,11 @@ private fun AgyPullDownPanel(
                             fontWeight = FontWeight.Medium,
                             color = agy.textPrimary,
                         )
+                        Text(
+                            text = if (expanded) "▴" else "▾",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = agy.textSecondary,
+                        )
                     }
                 }
 
@@ -428,7 +607,7 @@ private fun AgyPullDownPanel(
                     onClick = onBackToLodge,
                     primary = true,
                     pill = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                 )
             }
 
@@ -493,14 +672,20 @@ private fun AgyPullDownPanel(
                         )
                     }
 
-                    AgyToggleTile(
-                        label = "3D terrain",
-                        subtitle = if (is3dView) "3D elevation" else "2D flat",
-                        active = is3dView,
-                        onClick = onToggle3dView,
-                        modifier = Modifier.fillMaxWidth(),
-                        minHeight = 52.dp,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Map appearance",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = agy.textSecondary,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                        val modeIdx = MapThemeMode.entries.indexOf(mapThemeMode).coerceAtLeast(0)
+                        AgySegmentedControl(
+                            options = MapThemeMode.entries.map { it.label },
+                            selectedIndex = modeIdx,
+                            onSelect = { idx -> onSelectMapTheme(MapThemeMode.entries[idx]) },
+                        )
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -517,13 +702,25 @@ private fun AgyPullDownPanel(
                         )
                     }
 
-                    AgyButton(
-                        label = "All closures & settings",
-                        onClick = onOpenAllClosures,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        minHeight = 46.dp,
-                        containerColor = agy.bgSidebar,
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AgyButton(
+                            label = "All closures & settings",
+                            onClick = onOpenAllClosures,
+                            modifier = Modifier.weight(1.3f),
+                            minHeight = 46.dp,
+                            containerColor = agy.bgSidebar,
+                        )
+                        AgyButton(
+                            label = "Flag issue",
+                            onClick = onOpenFlagIssue,
+                            modifier = Modifier.weight(0.75f),
+                            minHeight = 46.dp,
+                            containerColor = agy.bgSidebar,
+                        )
+                    }
                 }
             }
 
@@ -569,7 +766,6 @@ private fun ActiveNavTopCard(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                // 3.dp Iris left accent stripe echoing AgyRemote's .plan-mode-banner
                 Box(
                     modifier = Modifier
                         .width(3.dp)
@@ -668,15 +864,16 @@ private fun ActiveNavTopCard(
 
 @Composable
 private fun AgyBottomDock(
-    modifier: Modifier = Modifier,
+    openLifts: Int,
+    totalLifts: Int,
     runCount: Int,
     onWhereTo: () -> Unit,
-    onFlag: () -> Unit,
+    onLifts: () -> Unit,
     onRuns: () -> Unit,
 ) {
     val agy = LocalAgyPalette.current
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = agy.bgSurface,
         border = BorderStroke(1.dp, agy.border),
@@ -690,19 +887,19 @@ private fun AgyBottomDock(
                 label = "Where to?",
                 onClick = onWhereTo,
                 primary = true,
-                modifier = Modifier.weight(1.4f),
+                modifier = Modifier.weight(1.3f),
                 minHeight = 48.dp,
             )
             AgyButton(
-                label = "Flag",
-                onClick = onFlag,
-                modifier = Modifier.weight(0.75f),
+                label = "Lifts ($openLifts/$totalLifts)",
+                onClick = onLifts,
+                modifier = Modifier.weight(1.0f),
                 minHeight = 48.dp,
             )
             AgyButton(
                 label = "Runs ($runCount)",
                 onClick = onRuns,
-                modifier = Modifier.weight(0.95f),
+                modifier = Modifier.weight(0.9f),
                 minHeight = 48.dp,
             )
         }

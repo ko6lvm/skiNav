@@ -48,9 +48,33 @@ jobs:
         working-directory: android
         run: ./gradlew -PenableAndroid=false :core:test --stacktrace
 
+  map-visual-check:
+    name: Map Visual Regression (Headless Chromium)
+    needs: [pack-and-worker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Playwright & Chromium
+        run: |
+          npm --prefix /tmp/pw install --no-save playwright
+          /tmp/pw/node_modules/.bin/playwright install chromium
+          /tmp/pw/node_modules/.bin/playwright install-deps chromium
+      - name: Render 6 golden map snapshots (offline check)
+        env:
+          NODE_PATH: /tmp/pw/node_modules
+        run: node tools/render_map_snapshots.mjs
+      - name: Upload map snapshot PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: skinav-map-snapshots
+          path: tools/snapshots/*.png
+
   android-app:
-    name: Android App Debug APK
-    needs: [pack-and-worker, android-core]
+    name: Android App Debug & Release APK
+    needs: [pack-and-worker, android-core, map-visual-check]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,6 +112,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew -PenableAndroid=true :app:assembleRelease :app:bundleRelease --stacktrace
+      - name: Print built APK sizes
+        run: ls -lh android/app/build/outputs/apk/*/*.apk || true
       - name: Upload skiNav Android Artifacts
         uses: actions/upload-artifact@v4
         with:

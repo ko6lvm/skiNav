@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI entrypoint to compile a skiNav Resort Pack."""
+"""CLI entrypoint to compile a skiNav Resort Pack + offline MapLibre GL JS assets."""
 
 from __future__ import annotations
 
@@ -8,14 +8,20 @@ import json
 import zipfile
 from pathlib import Path
 
-from pack_builder.dem import (
-    fetch_dem_grid,
-    generate_contours_geojson,
-    refine_points_with_epqs,
-    render_hillshade_png,
-)
+from build_sprites import build_sprites
+from build_styles import build_styles
+from pack_builder.dem import fetch_dem_grid, refine_points_with_epqs
 from pack_builder.graph import build_resort_pack
 from pack_builder.osm import fetch_osm, parse_osm_elements
+from pack_builder.terrain_assets import (
+    _expand_bbox_m,
+    build_dem_pyramid,
+    build_piste_clearings,
+    build_resort_boundary_and_context,
+    fetch_naip_rgbnir,
+    generate_highres_contours,
+    vectorize_landcover,
+)
 from pack_builder.validate import validate_pack
 
 
@@ -24,7 +30,7 @@ def main() -> int:
     parser.add_argument("--resort", required=True, help="Resort slug under resorts/<slug>/overrides.json")
     parser.add_argument("--out", required=True, help="Output directory for extracted pack assets")
     parser.add_argument("--zip", dest="zip_out", default=None, help="Optional output .bvpack zip archive")
-    parser.add_argument("--refresh", action="store_true", help="Re-fetch cached OSM and DEM data")
+    parser.add_argument("--refresh", action="store_true", help="Re-fetch cached OSM, DEM, and NAIP data")
     parser.add_argument("--skip-epqs", action="store_true", help="Skip USGS EPQS 1m point refinement")
     args = parser.parse_args()
 
@@ -52,7 +58,6 @@ def main() -> int:
         refresh=args.refresh,
     )
 
-    # Collect critical points for USGS 1 m LiDAR refinement (lift ends + POIs)
     crit_points: list[tuple[float, float]] = []
     for lw in parsed["lifts"]:
         crit_points.append(parsed["nodes"][lw["nodes"][0]])
@@ -73,6 +78,65 @@ def main() -> int:
     map_dir = out_dir / "map"
     map_dir.mkdir(parents=True, exist_ok=True)
 
+    # Remove obsolete raster-bake assets from pre-v0.2.0 builds
+    for stale in ("hillshade.png", "hillshade_bounds.json", "dem_grid.json"):
+        stale_path = map_dir / stale
+        if stale_path.is_file():
+            stale_path.unlink()
+
+    cam_bounds = overrides.get("cameraBounds", overrides["bbox"])
+    ext_2km = _expand_bbox_m(cam_bounds, 2000.0)
+
+    dem_meta, mosaic_dem = build_dem_pyramid(
+        cam_bounds,
+        cache_dir=cache_dir,
+        out_dem_dir=map_dir / "dem",
+        quant_mask=0xF0,
+        refresh=args.refresh,
+    )
+    contours = generate_highres_contours(
+        mosaic_dem,
+        clip_bounds=ext_2km,
+        interval_ft=100,
+        major_interval_ft=500,
+    )
+    naip_img = fetch_naip_rgbnir(
+        ext_2km,
+        cache_dir / f"{args.resort}-naip-rgbnir.tif",
+        size=480,
+        refresh=args.refresh,
+    )
+    forest_fc, rock_fc = vectorize_landcover(
+        ext_2km,
+        mosaic_dem,
+        naip_img,
+        parsed,
+        pack["geojson"]["trails"],
+        pack["geojson"]["zones"],
+        pack["geojson"]["parks"],
+        grid_size=280,
+    )
+    clearings_fc = build_piste_clearings(
+        cam_bounds,
+        pack["geojson"]["trails"],
+        pack["geojson"]["zones"],
+        pack["geojson"]["parks"],
+        grid_size=320,
+    )
+    boundary_fc, context_fc = build_resort_boundary_and_context(
+        parsed,
+        cam_bounds,
+        overrides,
+        mosaic_dem,
+    )
+
+    pack["geojson"]["forest_canopy"] = forest_fc
+    pack["geojson"]["rock_cliffs"] = rock_fc
+    pack["geojson"]["piste_clearings"] = clearings_fc
+    pack["geojson"]["resort_boundary"] = boundary_fc
+    pack["geojson"]["context"] = context_fc
+    pack["manifest"]["demPyramid"] = dem_meta
+
     (out_dir / "manifest.json").write_text(json.dumps(pack["manifest"], indent=2), encoding="utf-8")
     (out_dir / "graph.json").write_text(json.dumps(pack["graph"], separators=(",", ":")), encoding="utf-8")
 
@@ -81,23 +145,12 @@ def main() -> int:
             json.dumps(fc, separators=(",", ":")),
             encoding="utf-8",
         )
-
-    render_hillshade_png(dem, map_dir / "hillshade.png", map_dir / "hillshade_bounds.json")
-    dem_grid_payload = {
-        "south": dem.south,
-        "west": dem.west,
-        "north": dem.north,
-        "east": dem.east,
-        "rows": dem.rows,
-        "cols": dem.cols,
-        "elevations": [[round(v, 1) for v in row] for row in dem.elevations],
-    }
-    (map_dir / "dem_grid.json").write_text(
-        json.dumps(dem_grid_payload, separators=(",", ":")),
-        encoding="utf-8",
-    )
-    contours = generate_contours_geojson(dem, interval_m=20, major_interval_m=100)
     (map_dir / "contours.geojson").write_text(json.dumps(contours, separators=(",", ":")), encoding="utf-8")
+
+    # Emit shared sprites and dual-theme styles alongside web bundle
+    web_map_dir = base_dir.parent / "android" / "app" / "src" / "main" / "assets" / "map"
+    sprite_sizes = build_sprites(web_map_dir / "sprites")
+    style_sizes = build_styles(web_map_dir, pack_id=args.resort)
 
     if args.zip_out:
         zp = Path(args.zip_out).resolve()
@@ -109,7 +162,18 @@ def main() -> int:
 
     print(f"Built pack: {args.resort} -> {out_dir}")
     print(f"Stats: {json.dumps(pack['manifest']['stats'])}")
-    print(f"Contours: {len(contours['features'])} lines")
+    print(
+        f"DEM pyramid: z{dem_meta['minZoom']}-z{dem_meta['maxZoom']} "
+        f"{dem_meta['tileCount']} tiles, {dem_meta['totalBytes'] / 1024:.1f} KB "
+        f"(quant={dem_meta['quantMask']})"
+    )
+    print(
+        f"Vector layers: contours={len(contours['features'])}, "
+        f"forest={len(forest_fc['features'])}, rock={len(rock_fc['features'])}, "
+        f"clearings={len(clearings_fc['features'])}, context={len(context_fc['features'])}"
+    )
+    print(f"NAIP source: {'4-band RGB+NIR' if naip_img is not None else 'DEM fallback'}")
+    print(f"Sprites: {sprite_sizes} | Styles: {style_sizes}")
     print(f"Smoke routes: {json.dumps(report['smokeRoutes'], indent=2)}")
     for w in report["warnings"]:
         print(f"WARN: {w}")

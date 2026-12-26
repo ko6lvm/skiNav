@@ -17,6 +17,12 @@ import org.ko6lvm.skinav.core.status.RemoteStatusSnapshot
 import org.ko6lvm.skinav.core.status.StatusMerger
 import java.io.File
 
+enum class MapThemeMode(val label: String) {
+    AUTO("Auto"),
+    DAY("Day"),
+    DUSK("Dusk"),
+}
+
 class LocalStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("skinav_prefs", Context.MODE_PRIVATE)
 
@@ -30,9 +36,17 @@ class LocalStore(private val context: Context) {
         prefs.edit().putBoolean("voice_enabled", enabled).apply()
     }
 
-    fun loadIs3dView(): Boolean = prefs.getBoolean("is_3d_view", false)
+    fun loadIs3dView(): Boolean = prefs.getBoolean("is_3d_view", true)
     fun saveIs3dView(enabled: Boolean) {
         prefs.edit().putBoolean("is_3d_view", enabled).apply()
+    }
+
+    fun loadMapThemeMode(): MapThemeMode =
+        runCatching { MapThemeMode.valueOf(prefs.getString("map_theme_mode", MapThemeMode.AUTO.name)!!) }
+            .getOrDefault(MapThemeMode.AUTO)
+
+    fun saveMapThemeMode(mode: MapThemeMode) {
+        prefs.edit().putString("map_theme_mode", mode.name).apply()
     }
 
     fun loadPreferences(): RoutePreferences = RoutePreferences(

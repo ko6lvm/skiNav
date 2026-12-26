@@ -13,12 +13,20 @@ skiNav/
 ├── status-worker/  # Cloudflare Worker proxy + 15-min cache for Icecoast REST API live lift/trail/grooming status
 └── android/        # Gradle multi-module (Kotlin 2.4.21, JVM 17)
     ├── core/       # Pure-JVM: ResortPackLoader, StatusMerger, SkiRouter, NavigationEngine, MapIssueStore, RouteSimulator
-    └── app/        # Jetpack Compose + MapLibre Native Android 13.8.1 (offline hillshade, contours, trails, lifts, POIs)
+    └── app/        # Jetpack Compose + unified offline MapLibre GL JS 5.24.2 (WebGL2) WebView
+tools/
+└── render_map_snapshots.mjs # Headless Chromium (SwiftShader) offline visual regression check
 ```
 
 ## Key Features
-- **Offline Resort Pack** bundled in APK assets (`android/app/src/main/assets/packs/bear-valley/`): `9` active lifts, `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub Park`, `Kodiak Park`, `Rodeo Park`), `7` POIs, `114` elevation contour lines, a neutral snow-glare hillshade PNG, and the `84 × 72` DEM elevation grid (`map/dem_grid.json`).
-- **2D & true 3D DEM terrain view**: Switch anytime between offline MapLibre 2D and a native OpenGL ES 2.0 3D terrain mesh built from Bear Valley's Terrarium DEM grid (with pinch zoom, twist orbit, tilt, 3D lift cables/towers, and crisp screen-space park/POI pills). Route previews and updates **auto-zoom to frame the route** (plus a `Fit` button), highlight **lifts taken in the route in red**, and render **terrain parks in orange**.
+- **Offline Resort Pack & Vector Alpine Cartography** bundled in APK assets (`android/app/src/main/assets/`):
+  - `9` active lifts (plus `83` real OSM pylons and `15` stations), `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub`, `Kodiak`, `Rodeo` orange zone corridors + variable-anchor labels), `7` POIs, `100 ft` / `500 ft` imperial contours generated from full-resolution Terrarium DEM, vectorized **USGS NAIP-NDVI conifer forest canopy** + **granite cliffs** + carved **snow piste clearings** + OSM resort boundary (`relation/16792393`), buildings, parking lots, roads, water, and landmarks.
+  - Quantized `z12–z14` Terrarium DEM pyramid (`B & 0xF0`, horizon-padded `+2 km` at `z13–z14` and `+5 km` at `z12`) driving GPU `setTerrain` and GPU `hillshade` — zero pixelated raster-baked trails and zero checkerboard quilting.
+- **Unified Offline 2D/3D Engine + Dual Alpine Themes**:
+  - Single persistent Android `WebView` running vendored **`maplibre-gl@5.24.2`** (`WebViewAssetLoader`, `blockNetworkLoads = true`, `allowFileAccess = false`, local Noto Sans PBF glyphs & 2× sprites). Toggling **`2D`/`3D`** smoothly transitions `pitch` (`0° ↔ 48°`) on the exact same camera.
+  - Supports **Auto | Day | Dusk** (`Alpine Day` daylight snow + `Alpine Dusk` low-glare dark mode with `#0B0B0C` black diamonds in silver halo) matching the AgyRemote Pure + Iris UI chrome.
+  - Route previews auto-zoom with sheet-aware padding, highlighting **lifts taken in the route in red (`#DC2626`/`#EF4444`)** and ski/walk legs in **Iris (`#6D4EB3`/`#A78BFA`)**.
+  - On-mountain UX: **tap-to-inspect** compact card (`Route here` / `Mark closed`), **bottom dock** `Where to? | Lifts (open/total) | Runs (N)`, right-edge **Compass / 3D / Fit·Loc** rail, and `Flag issue` inside quick controls.
 - **Bear Valley-specific topology fixes** in [overrides.json](pack-builder/resorts/bear-valley/overrides.json):
   - Excludes abandoned OSM `Cub` (`way 258027230`); reverses inverted `Lil' Cub` carpet (`way 1565059116`).
   - Explicit `Grizzly` unload → `Lodge Run` transfer so skiers aren't routed endlessly back into Grizzly Bowl.
@@ -74,4 +82,4 @@ cd status-worker && npm run check && npm test
 cd android && ./gradlew -PenableAndroid=false :core:test --no-daemon --max-workers=2 --console=plain
 ```
 
-Full Android APK builds run in [ci.yml](.github/workflows/ci.yml) (Java 21 + Android SDK API 36).
+Full Android APK builds and headless Chromium visual checks (6 golden PNGs uploaded as `skinav-map-snapshots`) run in [ci.yml](.github/workflows/ci.yml) (Java 21 + Android SDK API 36 + Playwright SwiftShader).

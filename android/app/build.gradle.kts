@@ -12,8 +12,8 @@ android {
         applicationId = "org.ko6lvm.skinav"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 3)
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.1.2"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 4)
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.2.0"
     }
 
     signingConfigs {
@@ -79,7 +79,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
 
-    implementation(libs.maplibre.android)
+    implementation(libs.androidx.webkit)
     implementation(libs.play.services.location)
     implementation(libs.okhttp)
 }
