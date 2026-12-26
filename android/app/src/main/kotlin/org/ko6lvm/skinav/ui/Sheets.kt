@@ -243,12 +243,14 @@ fun DestinationPickerSheet(
         }
 
         AgySegmentedControl(
-            options = listOf("POIs", "Lifts", "Runs"),
+            options = listOf("POIs", "Parks", "Lifts", "Runs"),
             selectedIndex = tab,
             onSelect = { tab = it },
         )
 
         val q = query.trim().lowercase()
+        val parkTintBg = if (agy.isDark) Color(0xFF2D1E14) else Color(0xFFFFF1E6)
+        val parkAccent = Color(0xFFEA580C)
         Surface(
             modifier = Modifier.fillMaxWidth().weight(1f),
             shape = RoundedCornerShape(11.dp),
@@ -280,6 +282,41 @@ fun DestinationPickerSheet(
                         }
                     }
                     1 -> {
+                        val itemsList = graph.terrainParks.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                        itemsIndexed(itemsList) { idx, park ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectDestination(park.accessNodeId, park.name) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    DifficultyBadge(park.difficulty)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(park.name, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
+                                        Text(park.description, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
+                                    }
+                                }
+                                Text(
+                                    text = "Park",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = parkAccent,
+                                    modifier = Modifier
+                                        .background(parkTintBg, RoundedCornerShape(999.dp))
+                                        .border(1.dp, agy.borderSubtle, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                            if (idx < itemsList.lastIndex) {
+                                HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)
+                            }
+                        }
+                    }
+                    2 -> {
                         val itemsList = graph.lifts.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
                         itemsIndexed(itemsList) { idx, lift ->
                             val open = status.isLiftOpen(lift.statusKey)
@@ -407,7 +444,20 @@ fun RoutePreviewSheet(
                             Text(step.title, style = MaterialTheme.typography.titleMedium, color = agy.textPrimary)
                             Text(step.subtitle, style = MaterialTheme.typography.bodySmall, color = agy.textSecondary)
                         }
-                        step.difficulty?.let { DifficultyBadge(it) }
+                        if (step.action == NavAction.BOARD_LIFT) {
+                            Text(
+                                text = "Lift",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = agy.red,
+                                modifier = Modifier
+                                    .background(agy.tintRed, RoundedCornerShape(999.dp))
+                                    .border(1.dp, agy.borderSubtle, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        } else {
+                            step.difficulty?.let { DifficultyBadge(it) }
+                        }
                     }
                     if (idx < visibleSteps.lastIndex) {
                         HorizontalDivider(thickness = 1.dp, color = agy.borderSubtle)

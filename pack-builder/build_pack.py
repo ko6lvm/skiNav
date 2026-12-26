@@ -83,6 +83,19 @@ def main() -> int:
         )
 
     render_hillshade_png(dem, map_dir / "hillshade.png", map_dir / "hillshade_bounds.json")
+    dem_grid_payload = {
+        "south": dem.south,
+        "west": dem.west,
+        "north": dem.north,
+        "east": dem.east,
+        "rows": dem.rows,
+        "cols": dem.cols,
+        "elevations": [[round(v, 1) for v in row] for row in dem.elevations],
+    }
+    (map_dir / "dem_grid.json").write_text(
+        json.dumps(dem_grid_payload, separators=(",", ":")),
+        encoding="utf-8",
+    )
     contours = generate_contours_geojson(dem, interval_m=20, major_interval_m=100)
     (map_dir / "contours.geojson").write_text(json.dumps(contours, separators=(",", ":")), encoding="utf-8")
 

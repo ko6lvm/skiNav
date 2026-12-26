@@ -171,6 +171,17 @@ data class PoiInfo(
     val description: String,
 )
 
+data class TerrainParkInfo(
+    val id: String,
+    val name: String,
+    val difficulty: Difficulty,
+    val accessNodeId: String,
+    val lat: Double,
+    val lon: Double,
+    val eleM: Double,
+    val description: String,
+)
+
 class ResortGraph(
     val manifest: ResortManifest,
     val nodes: Map<String, GraphNode>,
@@ -178,6 +189,7 @@ class ResortGraph(
     val lifts: Map<String, LiftInfo>,
     val trails: Map<String, TrailInfo>,
     val pois: Map<String, PoiInfo>,
+    val terrainParks: Map<String, TerrainParkInfo> = emptyMap(),
 ) {
     val edgesById: Map<String, GraphEdge> = edges.associateBy { it.id }
     val outgoing: Map<String, List<GraphEdge>> = edges.groupBy { it.from }

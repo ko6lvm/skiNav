@@ -95,4 +95,17 @@ class BearValleyPackIntegrationTest {
         assertNotNull(allowed)
         assertTrue(allowed.usesVillageSide)
     }
+
+    @Test
+    fun loadsTerrainParksAndRoutesFromLodge() {
+        val parkIds = graph.terrainParks.keys
+        assertTrue("park:cub-park" in parkIds)
+        assertTrue("park:kodiak-park" in parkIds)
+        assertTrue("park:rodeo-park" in parkIds)
+        val lodge = graph.manifest.primaryLodgePoiId
+        for (park in graph.terrainParks.values) {
+            val route = SkiRouter.findRoute(graph, lodge, park.accessNodeId, RoutePreferences(), openStatus, wed11am)
+            assertNotNull(route, "Expected route from Day Lodge to ${park.name}")
+        }
+    }
 }

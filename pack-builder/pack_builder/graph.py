@@ -139,6 +139,66 @@ def _compute_polyline_stats(coords: list[tuple[float, float]], dem: DemGrid) -> 
     return total_len, dz, avg_grade, max_grade
 
 
+def _interp_polyline_point(coords: list[tuple[float, float]], frac: float) -> tuple[float, float]:
+    """Interpolate (lat, lon) at cumulative distance fraction in [0, 1]."""
+    if len(coords) == 1:
+        return coords[0]
+    frac = max(0.0, min(1.0, frac))
+    seg_lens = [
+        haversine_m(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1])
+        for i in range(len(coords) - 1)
+    ]
+    total = sum(seg_lens)
+    if total < 1e-6:
+        return coords[0]
+    target = frac * total
+    accum = 0.0
+    for i, sl in enumerate(seg_lens):
+        if accum + sl >= target or i == len(seg_lens) - 1:
+            t = 0.0 if sl < 1e-9 else max(0.0, min(1.0, (target - accum) / sl))
+            return (
+                coords[i][0] + t * (coords[i + 1][0] - coords[i][0]),
+                coords[i][1] + t * (coords[i + 1][1] - coords[i][1]),
+            )
+        accum += sl
+    return coords[-1]
+
+
+def _slice_polyline_by_fraction(
+    coords: list[tuple[float, float]],
+    start_frac: float,
+    end_frac: float,
+) -> list[tuple[float, float]]:
+    """Extract a polyline sub-range between cumulative distance fractions [start_frac, end_frac]."""
+    if len(coords) < 2:
+        return list(coords)
+    s_f = max(0.0, min(1.0, start_frac))
+    e_f = max(0.0, min(1.0, end_frac))
+    if e_f <= s_f:
+        return list(coords)
+    seg_lens = [
+        haversine_m(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1])
+        for i in range(len(coords) - 1)
+    ]
+    total = sum(seg_lens)
+    if total < 1e-6:
+        return list(coords)
+    start_d = s_f * total
+    end_d = e_f * total
+    out: list[tuple[float, float]] = [_interp_polyline_point(coords, s_f)]
+    accum = 0.0
+    for i, sl in enumerate(seg_lens):
+        accum += sl
+        if start_d < accum < end_d:
+            pt = coords[i + 1]
+            if pt != out[-1]:
+                out.append(pt)
+    end_pt = _interp_polyline_point(coords, e_f)
+    if end_pt != out[-1]:
+        out.append(end_pt)
+    return out if len(out) >= 2 else list(coords)
+
+
 def build_resort_pack(
     parsed_osm: dict[str, Any],
     dem: DemGrid,
@@ -149,6 +209,7 @@ def build_resort_pack(
     osm_lifts: list[dict[str, Any]] = parsed_osm["lifts"]
     osm_pistes: list[dict[str, Any]] = parsed_osm["pistes"]
     osm_areas: list[dict[str, Any]] = parsed_osm["areas"]
+    osm_snow_parks: list[dict[str, Any]] = parsed_osm.get("snow_parks", [])
 
     bbox = overrides["bbox"]
     proj = LocalProj(0.5 * (bbox["south"] + bbox["north"]), 0.5 * (bbox["west"] + bbox["east"]))
@@ -821,6 +882,127 @@ def build_resort_pack(
                 )
                 existing_pairs.add((from_gid, agg["topNodeId"]))
 
+    # --- 7b. Terrain parks (OSM piste:type=snow_park + curated overrides) ---
+    terrain_parks_out: list[dict[str, Any]] = []
+    park_features: list[dict[str, Any]] = []
+    snow_parks_by_osm: dict[int, dict[str, Any]] = {int(sp["id"]): sp for sp in osm_snow_parks}
+    consumed_park_osm_ids: set[int] = set()
+    used_park_ids: set[str] = set()
+
+    def _trail_coords_by_slug(slug: str) -> list[tuple[float, float]] | None:
+        matches = [
+            f for f in trail_features
+            if f["properties"].get("id") == slug and f["geometry"].get("type") == "LineString"
+        ]
+        if not matches:
+            return None
+        best = max(matches, key=lambda f: len(f["geometry"]["coordinates"]))
+        return [(float(c[1]), float(c[0])) for c in best["geometry"]["coordinates"]]
+
+    def _emit_terrain_park(
+        park_id: str,
+        name: str,
+        difficulty: str,
+        coords_latlon: list[tuple[float, float]],
+        is_area: bool,
+        access_lift_id: str | None,
+        description: str,
+    ) -> None:
+        if len(coords_latlon) < 2 or park_id in used_park_ids:
+            return
+        used_park_ids.add(park_id)
+        if access_lift_id and access_lift_id in lift_by_id:
+            access_node_id = lift_by_id[access_lift_id]["topNodeId"]
+        elif main_piste_nodes:
+            top_pt = max(coords_latlon, key=lambda pt: ele_of(pt[0], pt[1]))
+            access_node_id = min(main_piste_nodes, key=lambda n: haversine_m(top_pt[0], top_pt[1], *node_coords[n]))
+        else:
+            access_node_id = overrides["primaryLodgePoiId"]
+
+        if is_area:
+            ring = coords_latlon[:-1] if coords_latlon[0] == coords_latlon[-1] and len(coords_latlon) > 3 else coords_latlon
+            label_lat = sum(pt[0] for pt in ring) / len(ring)
+            label_lon = sum(pt[1] for pt in ring) / len(ring)
+            geom: dict[str, Any] = {
+                "type": "Polygon",
+                "coordinates": [[[round(lo, 6), round(la, 6)] for la, lo in coords_latlon]],
+            }
+        else:
+            label_lat, label_lon = _interp_polyline_point(coords_latlon, 0.5)
+            geom = {
+                "type": "LineString",
+                "coordinates": [[round(lo, 6), round(la, 6)] for la, lo in coords_latlon],
+            }
+
+        label_ele = round(ele_of(label_lat, label_lon), 1)
+        terrain_parks_out.append(
+            {
+                "id": park_id,
+                "name": name,
+                "difficulty": difficulty,
+                "accessNodeId": access_node_id,
+                "lat": round(label_lat, 6),
+                "lon": round(label_lon, 6),
+                "eleM": label_ele,
+                "description": description,
+            }
+        )
+        park_features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "id": park_id,
+                    "name": name,
+                    "difficulty": difficulty,
+                    "accessNodeId": access_node_id,
+                    "description": description,
+                    "featureType": "terrain_park",
+                },
+                "geometry": geom,
+            }
+        )
+
+    for cfg in overrides.get("terrainParks", []):
+        p_id = cfg["id"]
+        p_name = cfg["name"]
+        p_diff = cfg.get("difficulty", "blue")
+        p_lift = cfg.get("accessLiftId")
+        p_desc = cfg.get("description", "")
+        coords_latlon: list[tuple[float, float]] | None = None
+        is_area = False
+
+        if "osmWayId" in cfg and int(cfg["osmWayId"]) in snow_parks_by_osm:
+            sp = snow_parks_by_osm[int(cfg["osmWayId"])]
+            consumed_park_osm_ids.add(int(sp["id"]))
+            coords_latlon = [osm_nodes[nid] for nid in sp["nodes"]]
+            is_area = bool(sp.get("is_area", False))
+        elif "trailName" in cfg:
+            t_coords = _trail_coords_by_slug(canon_slug(cfg["trailName"]))
+            if t_coords:
+                coords_latlon = _slice_polyline_by_fraction(
+                    t_coords,
+                    float(cfg.get("sliceStart", 0.0)),
+                    float(cfg.get("sliceEnd", 1.0)),
+                )
+        elif "coords" in cfg:
+            coords_latlon = [(float(pt[0]), float(pt[1])) for pt in cfg["coords"]]
+
+        if coords_latlon and len(coords_latlon) >= 2:
+            _emit_terrain_park(p_id, p_name, p_diff, coords_latlon, is_area, p_lift, p_desc)
+
+    for sp in osm_snow_parks:
+        wid = int(sp["id"])
+        if wid in consumed_park_osm_ids:
+            continue
+        tags = sp.get("tags", {})
+        p_name = tags.get("name", f"Terrain Park {wid}")
+        p_slug = canon_slug(p_name)
+        p_id = f"park:{p_slug}" if f"park:{p_slug}" not in used_park_ids else f"park:{p_slug}-{wid}"
+        raw_diff = tags.get("piste:difficulty", "").lower()
+        p_diff = OSM_DIFFICULTY_MAP.get(raw_diff, "blue")
+        coords_latlon = [osm_nodes[nid] for nid in sp["nodes"]]
+        _emit_terrain_park(p_id, p_name, p_diff, coords_latlon, bool(sp.get("is_area", False)), None, "Terrain park")
+
     # --- 8. Finalize nodes list (only keep nodes referenced by edges or POIs) ---
     used_nodes = {p["nodeId"] for p in pois_info}
     for e in edges:
@@ -865,6 +1047,7 @@ def build_resort_pack(
             "trails": len(trails_out),
             "villageSideTrails": sum(1 for t in trails_out if t["isVillageSide"]),
             "pois": len(pois_info),
+            "terrainParks": len(terrain_parks_out),
             "nodes": len(nodes_out),
             "edges": len(edges),
         },
@@ -872,11 +1055,13 @@ def build_resort_pack(
             "graph": "graph.json",
             "hillshade": "map/hillshade.png",
             "hillshadeBounds": "map/hillshade_bounds.json",
+            "demGrid": "map/dem_grid.json",
             "contours": "map/contours.geojson",
             "trails": "map/trails.geojson",
             "lifts": "map/lifts.geojson",
             "pois": "map/pois.geojson",
             "zones": "map/zones.geojson",
+            "parks": "map/parks.geojson",
         },
     }
 
@@ -887,6 +1072,7 @@ def build_resort_pack(
         "lifts": sorted(lifts_info, key=lambda x: x["name"].lower()),
         "trails": trails_out,
         "pois": pois_info,
+        "terrainParks": terrain_parks_out,
     }
 
     return {
@@ -897,5 +1083,6 @@ def build_resort_pack(
             "lifts": {"type": "FeatureCollection", "features": lift_features},
             "pois": {"type": "FeatureCollection", "features": poi_features},
             "zones": {"type": "FeatureCollection", "features": zone_features},
+            "parks": {"type": "FeatureCollection", "features": park_features},
         },
     }

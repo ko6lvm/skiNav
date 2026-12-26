@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packVersion": "2026.12.25-1",
+  "packVersion": "2026.12.25-2",
   "resortId": "bear-valley",
   "name": "Bear Valley Mountain Resort",
   "shortName": "Bear Valley",
@@ -25,6 +25,7 @@
     "trails": 97,
     "villageSideTrails": 19,
     "pois": 7,
+    "terrainParks": 3,
     "nodes": 290,
     "edges": 556
   },
@@ -32,10 +33,12 @@
     "graph": "graph.json",
     "hillshade": "map/hillshade.png",
     "hillshadeBounds": "map/hillshade_bounds.json",
+    "demGrid": "map/dem_grid.json",
     "contours": "map/contours.geojson",
     "trails": "map/trails.geojson",
     "lifts": "map/lifts.geojson",
     "pois": "map/pois.geojson",
-    "zones": "map/zones.geojson"
+    "zones": "map/zones.geojson",
+    "parks": "map/parks.geojson"
   }
 }

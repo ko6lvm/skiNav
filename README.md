@@ -17,7 +17,8 @@ skiNav/
 ```
 
 ## Key Features
-- **Offline Resort Pack** bundled in APK assets (`android/app/src/main/assets/packs/bear-valley/`): `9` active lifts, `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `7` POIs, `114` elevation contour lines, and a neutral snow-glare hillshade PNG.
+- **Offline Resort Pack** bundled in APK assets (`android/app/src/main/assets/packs/bear-valley/`): `9` active lifts, `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub Park`, `Kodiak Park`, `Rodeo Park`), `7` POIs, `114` elevation contour lines, a neutral snow-glare hillshade PNG, and the `84 × 72` DEM elevation grid (`map/dem_grid.json`).
+- **2D & true 3D DEM terrain view**: Switch anytime between offline MapLibre 2D and a native OpenGL ES 2.0 3D terrain mesh built from Bear Valley's Terrarium DEM grid (with pinch zoom, twist orbit, tilt, 3D lift cables/towers, and crisp screen-space park/POI pills). Route previews and updates **auto-zoom to frame the route** (plus a `Fit` button), highlight **lifts taken in the route in red**, and render **terrain parks in orange**.
 - **Bear Valley-specific topology fixes** in [overrides.json](pack-builder/resorts/bear-valley/overrides.json):
   - Excludes abandoned OSM `Cub` (`way 258027230`); reverses inverted `Lil' Cub` carpet (`way 1565059116`).
   - Explicit `Grizzly` unload → `Lodge Run` transfer so skiers aren't routed endlessly back into Grizzly Bowl.

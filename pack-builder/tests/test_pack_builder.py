@@ -90,6 +90,25 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             self.assertTrue(p.is_file(), f"Missing asset {rel}")
             self.assertGreater(p.stat().st_size, 0, f"Empty asset {rel}")
 
+    def test_terrain_parks_and_dem_grid_bundled(self) -> None:
+        parks = self.graph.get("terrainParks", [])
+        node_ids = {n["id"] for n in self.graph["nodes"]}
+        park_names = {p["name"] for p in parks}
+        self.assertIn("Cub Park", park_names)
+        self.assertIn("Kodiak Park", park_names)
+        self.assertIn("Rodeo Park", park_names)
+        for p in parks:
+            self.assertIn(p["accessNodeId"], node_ids)
+
+        parks_fc = json.loads((PACK_DIR / "map" / "parks.geojson").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(parks_fc["features"]), 3)
+
+        dem_grid = json.loads((PACK_DIR / "map" / "dem_grid.json").read_text(encoding="utf-8"))
+        self.assertEqual(dem_grid["rows"], 84)
+        self.assertEqual(dem_grid["cols"], 72)
+        self.assertEqual(len(dem_grid["elevations"]), 84)
+        self.assertEqual(len(dem_grid["elevations"][0]), 72)
+
 
 if __name__ == "__main__":
     unittest.main()

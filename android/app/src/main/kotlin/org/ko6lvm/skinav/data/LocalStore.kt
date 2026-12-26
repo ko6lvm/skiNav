@@ -30,6 +30,11 @@ class LocalStore(private val context: Context) {
         prefs.edit().putBoolean("voice_enabled", enabled).apply()
     }
 
+    fun loadIs3dView(): Boolean = prefs.getBoolean("is_3d_view", false)
+    fun saveIs3dView(enabled: Boolean) {
+        prefs.edit().putBoolean("is_3d_view", enabled).apply()
+    }
+
     fun loadPreferences(): RoutePreferences = RoutePreferences(
         maxDifficulty = Difficulty.fromWire(prefs.getString("max_diff", Difficulty.DOUBLE_BLACK.wire)),
         avoidMoguls = prefs.getBoolean("avoid_moguls", false),

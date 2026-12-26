@@ -3,7 +3,7 @@
   "name": "Bear Valley Mountain Resort",
   "shortName": "Bear Valley",
   "schemaVersion": 1,
-  "packVersion": "2026.12.25-1",
+  "packVersion": "2026.12.25-2",
   "timezone": "America/Los_Angeles",
   "icecoastSlug": "bear-valley-mountain-resort",
   "isUpsideDown": true,
@@ -198,6 +198,36 @@
     "Shady Grove"
   ],
   "mogulTrails": [],
+  "terrainParks": [
+    {
+      "id": "park:cub-park",
+      "name": "Cub Park",
+      "osmWayId": 1565059117,
+      "difficulty": "green",
+      "accessLiftId": "cub",
+      "description": "Progression terrain park off Cub chair"
+    },
+    {
+      "id": "park:kodiak-park",
+      "name": "Kodiak Park",
+      "trailName": "Ego Alley",
+      "sliceStart": 0.15,
+      "sliceEnd": 0.85,
+      "difficulty": "blue",
+      "accessLiftId": "super-cub",
+      "description": "Main terrain park off Super Cub"
+    },
+    {
+      "id": "park:rodeo-park",
+      "name": "Rodeo Park",
+      "trailName": "Rodeo",
+      "sliceStart": 0.12,
+      "sliceEnd": 0.78,
+      "difficulty": "green",
+      "accessLiftId": "super-cub",
+      "description": "Progression features along Rodeo off Super Cub"
+    }
+  ],
   "explicitLiftConnectors": [
     {
       "liftId": "grizzly",

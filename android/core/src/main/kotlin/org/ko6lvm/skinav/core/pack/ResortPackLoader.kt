@@ -146,7 +146,26 @@ object ResortPackLoader {
             )
         }
 
-        return ResortGraph(manifest, nodes, edges, lifts, trails, pois)
+        val terrainParks = LinkedHashMap<String, TerrainParkInfo>()
+        val parksArr = g.optJSONArray("terrainParks")
+        if (parksArr != null) {
+            for (i in 0 until parksArr.length()) {
+                val pk = parksArr.getJSONObject(i)
+                val id = pk.getString("id")
+                terrainParks[id] = TerrainParkInfo(
+                    id = id,
+                    name = pk.getString("name"),
+                    difficulty = Difficulty.fromWire(pk.optStringOrNull("difficulty")),
+                    accessNodeId = pk.getString("accessNodeId"),
+                    lat = pk.getDouble("lat"),
+                    lon = pk.getDouble("lon"),
+                    eleM = pk.optDouble("eleM", 0.0),
+                    description = pk.optString("description", ""),
+                )
+            }
+        }
+
+        return ResortGraph(manifest, nodes, edges, lifts, trails, pois, terrainParks)
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? =

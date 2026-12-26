@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -12,7 +13,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.json.JSONArray
 import org.json.JSONObject
 import org.ko6lvm.skinav.core.feedback.MapIssueFlag
+import org.ko6lvm.skinav.core.model.ResortGraph
 import org.ko6lvm.skinav.core.nav.GpsFix
+import org.ko6lvm.skinav.core.routing.RouteGeometry
 import org.ko6lvm.skinav.core.routing.SkiRoute
 import org.ko6lvm.skinav.core.status.MergedStatus
 import org.ko6lvm.skinav.data.LoadedResortPack
@@ -53,9 +56,12 @@ fun SkiMapCanvas(
     gpsFix: GpsFix?,
     issueFlags: List<MapIssueFlag>,
     headingUp: Boolean,
+    isPreviewSheetVisible: Boolean = false,
+    recenterToken: Int = 0,
     onFeatureTap: (nodeId: String, label: String) -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember { MapView(context) }
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -63,9 +69,12 @@ fun SkiMapCanvas(
 
     val latestStatus by rememberUpdatedState(status)
     val latestOnTap by rememberUpdatedState(onFeatureTap)
+    val routeKey = activeRoute?.let { Triple(it.startNodeId, it.destinationNodeId, it.edgeIds) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         mapView.onCreate(null)
+        var isStarted = false
+        var isResumed = false
         var destroyed = false
         val safeDestroy = {
             if (!destroyed) {
@@ -75,10 +84,30 @@ fun SkiMapCanvas(
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_START -> {
+                    if (!isStarted) {
+                        isStarted = true
+                        mapView.onStart()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!isResumed) {
+                        isResumed = true
+                        mapView.onResume()
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (isResumed) {
+                        isResumed = false
+                        mapView.onPause()
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    if (isStarted) {
+                        isStarted = false
+                        mapView.onStop()
+                    }
+                }
                 Lifecycle.Event.ON_DESTROY -> safeDestroy()
                 else -> Unit
             }
@@ -86,6 +115,14 @@ fun SkiMapCanvas(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (isResumed) {
+                isResumed = false
+                mapView.onPause()
+            }
+            if (isStarted) {
+                isStarted = false
+                mapView.onStop()
+            }
             safeDestroy()
         }
     }
@@ -94,7 +131,32 @@ fun SkiMapCanvas(
     LaunchedEffect(styleReady, activeRoute) {
         val style = mapRef?.style ?: return@LaunchedEffect
         if (!styleReady) return@LaunchedEffect
-        style.getSourceAs<GeoJsonSource>("route-src")?.setGeoJson(buildRouteGeoJson(activeRoute))
+        style.getSourceAs<GeoJsonSource>("route-src")?.setGeoJson(buildRouteGeoJson(pack.graph, activeRoute))
+    }
+
+    // Auto-zoom into route on preview/change or manual Fit press
+    LaunchedEffect(styleReady, routeKey, recenterToken) {
+        val map = mapRef ?: return@LaunchedEffect
+        val route = activeRoute ?: return@LaunchedEffect
+        if (!styleReady) return@LaunchedEffect
+        val gb = RouteGeometry.computePaddedBounds(route.polyline) ?: return@LaunchedEffect
+        val bounds = LatLngBounds.from(gb.north, gb.east, gb.south, gb.west)
+        val left = (36f * density).toInt()
+        val right = (36f * density).toInt()
+        val top = (145f * density).toInt()
+        val bottom = ((if (isPreviewSheetVisible) 330f else 120f) * density).toInt()
+        val cam = map.getCameraForLatLngBounds(bounds, intArrayOf(left, top, right, bottom), map.cameraPosition.bearing, 0.0)
+        if (cam != null) {
+            val pos = CameraPosition.Builder()
+                .target(cam.target)
+                .zoom(cam.zoom.coerceAtMost(16.5))
+                .bearing(cam.bearing)
+                .tilt(0.0)
+                .build()
+            map.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 550)
+        } else {
+            map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, left, top, right, bottom), 550)
+        }
     }
 
     LaunchedEffect(styleReady, gpsFix) {
@@ -167,6 +229,8 @@ fun SkiMapCanvas(
                     val hits = map.queryRenderedFeatures(
                         rect,
                         "pois-layer",
+                        "parks-badges-layer",
+                        "parks-line",
                         "lifts-layer",
                         "trails-layer",
                         "trails-village-layer",
@@ -177,6 +241,11 @@ fun SkiMapCanvas(
                     val poi = pack.graph.pois[id]
                     if (poi != null) {
                         latestOnTap(poi.nodeId, poi.name)
+                        return@addOnMapClickListener true
+                    }
+                    val park = pack.graph.terrainParks[id]
+                    if (park != null) {
+                        latestOnTap(park.accessNodeId, park.name)
                         return@addOnMapClickListener true
                     }
                     val lift = pack.graph.lifts[id]
@@ -293,7 +362,27 @@ private fun setupOfflineLayers(
             )
     )
 
-    // 5. Lifts
+    // 4b. Terrain features / parks (orange glow + vivid corridor)
+    style.addSource(GeoJsonSource("parks-src", pack.parksGeoJson))
+    style.addLayer(
+        LineLayer("parks-glow", "parks-src").withProperties(
+            lineColor("#F97316"),
+            lineWidth(10.0f),
+            lineOpacity(0.28f),
+            lineCap(Property.LINE_CAP_ROUND),
+            lineJoin(Property.LINE_JOIN_ROUND),
+        )
+    )
+    style.addLayer(
+        LineLayer("parks-line", "parks-src").withProperties(
+            lineColor("#EA580C"),
+            lineWidth(4.2f),
+            lineCap(Property.LINE_CAP_ROUND),
+            lineJoin(Property.LINE_JOIN_ROUND),
+        )
+    )
+
+    // 5. Lifts (non-route open lifts charcoal so route lifts stand out vividly in red)
     style.addSource(
         GeoJsonSource("lifts-src", annotateOpenStatus(pack.liftsGeoJson, status.closedLiftKeys))
     )
@@ -302,32 +391,82 @@ private fun setupOfflineLayers(
             lineColor(
                 Expression.match(
                     Expression.get("isClosed"),
-                    Expression.literal("#EA580C"),
+                    Expression.literal("#374151"),
                     Expression.stop(true, Expression.literal("#94A3B8")),
                 )
             ),
-            lineWidth(3.2f),
+            lineWidth(3.0f),
             lineDasharray(arrayOf(3.5f, 1.5f)),
             lineOpacity(0.95f),
         )
     )
 
-    // 6. Active / preview route highlight
-    style.addSource(GeoJsonSource("route-src", buildRouteGeoJson(null)))
+    // 6. Active / preview route highlight (Iris ski legs + vivid Red lift legs)
+    style.addSource(GeoJsonSource("route-src", buildRouteGeoJson(pack.graph, null)))
     style.addLayer(
         LineLayer("route-casing", "route-src").withProperties(
             lineColor("#FFFFFF"),
-            lineWidth(9.0f),
+            lineWidth(9.5f),
             lineCap(Property.LINE_CAP_ROUND),
             lineJoin(Property.LINE_JOIN_ROUND),
         )
     )
     style.addLayer(
-        LineLayer("route-line", "route-src").withProperties(
-            lineColor("#6D4EB3"),
-            lineWidth(5.5f),
-            lineCap(Property.LINE_CAP_ROUND),
-            lineJoin(Property.LINE_JOIN_ROUND),
+        LineLayer("route-line", "route-src")
+            .withFilter(Expression.eq(Expression.get("isLift"), false))
+            .withProperties(
+                lineColor("#6D4EB3"),
+                lineWidth(5.5f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND),
+            )
+    )
+    style.addLayer(
+        LineLayer("route-lift-line", "route-src")
+            .withFilter(Expression.eq(Expression.get("isLift"), true))
+            .withProperties(
+                lineColor("#DC2626"),
+                lineWidth(6.0f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND),
+            )
+    )
+
+    // 6b. Orange terrain park badge pills
+    val parkBadges = JSONArray()
+    for (park in pack.graph.terrainParks.values) {
+        val iconKey = "park_img_${park.id}"
+        style.addImage(iconKey, renderPillBitmap(park.name, bgHex = "#EA580C"))
+        parkBadges.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("id", park.id)
+                        .put("name", park.name)
+                        .put("iconKey", iconKey),
+                )
+                .put(
+                    "geometry",
+                    JSONObject()
+                        .put("type", "Point")
+                        .put("coordinates", JSONArray().put(park.lon).put(park.lat)),
+                )
+        )
+    }
+    style.addSource(
+        GeoJsonSource(
+            "parks-badges-src",
+            JSONObject().put("type", "FeatureCollection").put("features", parkBadges).toString(),
+        )
+    )
+    style.addLayer(
+        SymbolLayer("parks-badges-layer", "parks-badges-src").withProperties(
+            iconImage(Expression.get("iconKey")),
+            iconAllowOverlap(true),
+            iconIgnorePlacement(false),
+            iconSize(0.82f),
         )
     )
 
@@ -396,22 +535,30 @@ private fun annotateOpenStatus(geoJson: String, closedKeys: Set<String>): String
     return root.toString()
 }
 
-private fun buildRouteGeoJson(route: SkiRoute?): String {
+private fun buildRouteGeoJson(graph: ResortGraph, route: SkiRoute?): String {
     val features = JSONArray()
-    if (route != null && route.polyline.size >= 2) {
-        val coords = JSONArray()
-        for (pt in route.polyline) {
-            coords.put(JSONArray().put(pt.lon).put(pt.lat))
+    if (route != null) {
+        for (seg in RouteGeometry.splitSegments(graph, route)) {
+            if (seg.coords.size < 2) continue
+            val coords = JSONArray()
+            for (pt in seg.coords) {
+                coords.put(JSONArray().put(pt.lon).put(pt.lat))
+            }
+            features.put(
+                JSONObject()
+                    .put("type", "Feature")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("isLift", seg.isLift)
+                            .put("name", seg.name),
+                    )
+                    .put(
+                        "geometry",
+                        JSONObject().put("type", "LineString").put("coordinates", coords)
+                    )
+            )
         }
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put("properties", JSONObject())
-                .put(
-                    "geometry",
-                    JSONObject().put("type", "LineString").put("coordinates", coords)
-                )
-        )
     }
     return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
 }
@@ -448,7 +595,7 @@ private fun buildFlagsGeoJson(flags: List<MapIssueFlag>): String {
     return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
 }
 
-private fun renderPillBitmap(label: String): Bitmap {
+private fun renderPillBitmap(label: String, bgHex: String = "#6D4EB3"): Bitmap {
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 26f
@@ -461,7 +608,7 @@ private fun renderPillBitmap(label: String): Bitmap {
     val canvas = Canvas(bmp)
     val rect = RectF(1f, 1f, width - 1f, height - 1f)
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#6D4EB3")
+        color = Color.parseColor(bgHex)
     }
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE

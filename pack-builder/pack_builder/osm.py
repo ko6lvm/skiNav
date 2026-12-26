@@ -25,6 +25,9 @@ def build_overpass_query(bbox: dict[str, float]) -> str:
   way["aerialway"]({s},{w},{n},{e});
   way["piste:type"="downhill"]({s},{w},{n},{e});
   relation["piste:type"="downhill"]({s},{w},{n},{e});
+  way["piste:type"="snow_park"]({s},{w},{n},{e});
+  relation["piste:type"="snow_park"]({s},{w},{n},{e});
+  node["piste:type"="snow_park"]({s},{w},{n},{e});
   way["landuse"="winter_sports"]({s},{w},{n},{e});
   relation["landuse"="winter_sports"]({s},{w},{n},{e});
   node["amenity"~"toilets|restaurant|cafe|fast_food|parking|bus_station|shelter|clinic|first_aid"]({s},{w},{n},{e});
@@ -92,6 +95,7 @@ def parse_osm_elements(
     lifts: list[dict[str, Any]] = []
     pistes: list[dict[str, Any]] = []
     areas: list[dict[str, Any]] = []
+    snow_parks: list[dict[str, Any]] = []
 
     for w in ways:
         wid = int(w["id"])
@@ -108,6 +112,9 @@ def parse_osm_elements(
             if tags["aerialway"] in EXCLUDED_AERIALWAY_TYPES:
                 continue
             lifts.append({"id": wid, "tags": tags, "nodes": w_nodes})
+        elif tags.get("piste:type") == "snow_park":
+            is_area = tags.get("area") == "yes" or (len(w_nodes) >= 4 and w_nodes[0] == w_nodes[-1])
+            snow_parks.append({"id": wid, "tags": tags, "nodes": w_nodes, "is_area": is_area})
         elif tags.get("piste:type") == "downhill":
             is_area = tags.get("area") == "yes" or (len(w_nodes) >= 4 and w_nodes[0] == w_nodes[-1])
             if is_area:
@@ -121,4 +128,5 @@ def parse_osm_elements(
         "lifts": lifts,
         "pistes": pistes,
         "areas": areas,
+        "snow_parks": snow_parks,
     }

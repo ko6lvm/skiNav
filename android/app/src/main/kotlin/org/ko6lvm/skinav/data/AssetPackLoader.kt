@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import org.json.JSONObject
 import org.ko6lvm.skinav.core.model.ResortGraph
 import org.ko6lvm.skinav.core.pack.ResortPackLoader
+import org.ko6lvm.skinav.core.terrain.DemElevationGrid
 
 data class HillshadeBounds(
     val north: Double,
@@ -18,11 +19,13 @@ data class LoadedResortPack(
     val graph: ResortGraph,
     val hillshadeBitmap: Bitmap,
     val hillshadeBounds: HillshadeBounds,
+    val demGrid: DemElevationGrid,
     val contoursGeoJson: String,
     val trailsGeoJson: String,
     val liftsGeoJson: String,
     val poisGeoJson: String,
     val zonesGeoJson: String,
+    val parksGeoJson: String,
 )
 
 object AssetPackLoader {
@@ -51,11 +54,13 @@ object AssetPackLoader {
             graph = graph,
             hillshadeBitmap = hsBitmap,
             hillshadeBounds = bounds,
+            demGrid = DemElevationGrid.fromJson(readText("map/dem_grid.json")),
             contoursGeoJson = readText("map/contours.geojson"),
             trailsGeoJson = readText("map/trails.geojson"),
             liftsGeoJson = readText("map/lifts.geojson"),
             poisGeoJson = readText("map/pois.geojson"),
             zonesGeoJson = readText("map/zones.geojson"),
+            parksGeoJson = readText("map/parks.geojson"),
         )
     }
 }

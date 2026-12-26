@@ -32,6 +32,7 @@ data class SkiNavUiState(
     val statusMessage: String? = null,
     val voiceEnabled: Boolean = false,
     val headingUp: Boolean = false,
+    val is3dView: Boolean = false,
     val customStartNodeId: String? = null,
     val previewRoute: SkiRoute? = null,
     val activeNav: NavUpdate? = null,
@@ -64,6 +65,7 @@ class AppController(private val appContext: Context) {
             status = mergeNow(),
             workerUrl = store.loadWorkerUrl(),
             voiceEnabled = store.loadVoiceEnabled(),
+            is3dView = store.loadIs3dView(),
             runs = store.loadNavigatedRuns(),
             issueFlags = store.loadIssueFlags(),
         )
@@ -107,6 +109,12 @@ class AppController(private val appContext: Context) {
 
     fun toggleHeadingUp() {
         _state.update { it.copy(headingUp = !it.headingUp) }
+    }
+
+    fun toggle3dView() {
+        val next = !_state.value.is3dView
+        store.saveIs3dView(next)
+        _state.update { it.copy(is3dView = next) }
     }
 
     fun previewBackToLodge() {

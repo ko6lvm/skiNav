@@ -35,6 +35,7 @@ import org.ko6lvm.skinav.core.status.StatusFreshness
 import org.ko6lvm.skinav.state.AppController
 import org.ko6lvm.skinav.ui.components.*
 import org.ko6lvm.skinav.ui.map.SkiMapCanvas
+import org.ko6lvm.skinav.ui.map.SkiTerrain3dCanvas
 import org.ko6lvm.skinav.ui.theme.LocalAgyPalette
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -54,6 +55,7 @@ fun MainScreen(controller: AppController) {
     val state by controller.state.collectAsState()
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var pullDownExpanded by remember { mutableStateOf(false) }
+    var recenterToken by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -74,20 +76,72 @@ fun MainScreen(controller: AppController) {
         label = "agyScrim",
     )
 
+    val activeRoute = state.activeNav?.route ?: state.previewRoute
+    val isPreviewSheetVisible = state.previewRoute != null && state.activeNav == null
+
     Box(modifier = Modifier.fillMaxSize().background(agy.bgCanvas)) {
-        SkiMapCanvas(
-            pack = state.pack,
-            status = state.status,
-            activeRoute = state.activeNav?.route ?: state.previewRoute,
-            gpsFix = state.lastGpsFix,
-            issueFlags = state.issueFlags,
-            headingUp = state.headingUp,
-            onFeatureTap = { nodeId, label ->
-                if (!pullDownExpanded) {
-                    controller.previewRouteTo(nodeId, label)
-                }
-            },
-        )
+        if (state.is3dView) {
+            SkiTerrain3dCanvas(
+                pack = state.pack,
+                status = state.status,
+                activeRoute = activeRoute,
+                gpsFix = state.lastGpsFix,
+                issueFlags = state.issueFlags,
+                headingUp = state.headingUp,
+                isPreviewSheetVisible = isPreviewSheetVisible,
+                recenterToken = recenterToken,
+                onFeatureTap = { nodeId, label ->
+                    if (!pullDownExpanded) {
+                        controller.previewRouteTo(nodeId, label)
+                    }
+                },
+            )
+        } else {
+            SkiMapCanvas(
+                pack = state.pack,
+                status = state.status,
+                activeRoute = activeRoute,
+                gpsFix = state.lastGpsFix,
+                issueFlags = state.issueFlags,
+                headingUp = state.headingUp,
+                isPreviewSheetVisible = isPreviewSheetVisible,
+                recenterToken = recenterToken,
+                onFeatureTap = { nodeId, label ->
+                    if (!pullDownExpanded) {
+                        controller.previewRouteTo(nodeId, label)
+                    }
+                },
+            )
+        }
+
+        // Right-edge AgyRemote map controls (3D/2D toggle + Fit route)
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(
+                    end = 12.dp,
+                    bottom = if (isPreviewSheetVisible) 316.dp else 88.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            if (activeRoute != null) {
+                AgyButton(
+                    label = "Fit",
+                    onClick = { recenterToken++ },
+                    modifier = Modifier.width(64.dp),
+                    minHeight = 48.dp,
+                )
+            }
+            AgyToggleTile(
+                label = if (state.is3dView) "3D" else "2D",
+                active = state.is3dView,
+                onClick = controller::toggle3dView,
+                modifier = Modifier.width(64.dp),
+                minHeight = 48.dp,
+            )
+        }
 
         if (scrimAlpha > 0.01f) {
             Box(
@@ -138,6 +192,7 @@ fun MainScreen(controller: AppController) {
                 statusFreshness = state.status.freshness,
                 isRefreshing = state.isRefreshingStatus,
                 headingUp = state.headingUp,
+                is3dView = state.is3dView,
                 voiceEnabled = state.voiceEnabled,
                 allowVillageSide = state.prefs.allowVillageSide,
                 crowdLevel = state.prefs.crowdLevel,
@@ -146,6 +201,7 @@ fun MainScreen(controller: AppController) {
                     controller.previewBackToLodge()
                 },
                 onToggleHeadingUp = controller::toggleHeadingUp,
+                onToggle3dView = controller::toggle3dView,
                 onToggleVoice = controller::toggleVoice,
                 onSyncStatus = controller::refreshRemoteStatus,
                 onToggleVillageSide = {
@@ -284,11 +340,13 @@ private fun AgyPullDownPanel(
     statusFreshness: StatusFreshness,
     isRefreshing: Boolean,
     headingUp: Boolean,
+    is3dView: Boolean,
     voiceEnabled: Boolean,
     allowVillageSide: Boolean,
     crowdLevel: CrowdLevel,
     onBackToLodge: () -> Unit,
     onToggleHeadingUp: () -> Unit,
+    onToggle3dView: () -> Unit,
     onToggleVoice: () -> Unit,
     onSyncStatus: () -> Unit,
     onToggleVillageSide: () -> Unit,
@@ -434,6 +492,15 @@ private fun AgyPullDownPanel(
                             activeBorder = agy.amber,
                         )
                     }
+
+                    AgyToggleTile(
+                        label = "3D terrain",
+                        subtitle = if (is3dView) "3D elevation" else "2D flat",
+                        active = is3dView,
+                        onClick = onToggle3dView,
+                        modifier = Modifier.fillMaxWidth(),
+                        minHeight = 52.dp,
+                    )
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
