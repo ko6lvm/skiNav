@@ -339,11 +339,13 @@ class AppController(private val appContext: Context) {
         val merged = mergeNow()
         val update = engine.update(fix, _state.value.prefs, merged)
         if (update != null) {
-            if (_state.value.voiceEnabled && update.voiceCue != null) {
-                voice.speak(update.voiceCue.text)
+            val cue = update.voiceCue
+            if (_state.value.voiceEnabled && cue != null) {
+                voice.speak(cue.text)
             }
-            if (update.completedRecord != null) {
-                val runs = listOf(update.completedRecord) + _state.value.runs
+            val completed = update.completedRecord
+            if (completed != null) {
+                val runs = listOf(completed) + _state.value.runs
                 store.saveNavigatedRuns(runs)
                 val wasSimulating = isSimulating
                 stopSimulation()
@@ -356,7 +358,7 @@ class AppController(private val appContext: Context) {
                         status = merged,
                         activeNav = null,
                         runs = runs,
-                        snackbarMessage = "Arrived at ${update.completedRecord.destinationLabel}",
+                        snackbarMessage = "Arrived at ${completed.destinationLabel}",
                     )
                 }
             } else {
