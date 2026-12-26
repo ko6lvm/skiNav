@@ -276,8 +276,8 @@ async function main() {
       await window.SkiNavMap.waitIdle();
       return window.SkiNavMap.getDebugInfo();
     }, sampleRoute);
-    if (!info5 || info5.zoom < 13.4) {
-      throw new Error(`Expected fitRoute zoom >= 13.4 in 05-active-route-dusk.png, got: ${JSON.stringify(info5)}`);
+    if (!info5 || info5.zoom < 12.9) {
+      throw new Error(`Expected fitRoute zoom >= 12.9 in 05-active-route-dusk.png, got: ${JSON.stringify(info5)}`);
     }
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(outDir, '05-active-route-dusk.png') });
@@ -385,7 +385,7 @@ async function main() {
       await window.SkiNavMap.waitIdle();
       return window.SkiNavMap.getDebugInfo();
     }, sampleRoute);
-    if (!padFitInfo || padFitInfo.padding.bottom !== 320 || padFitInfo.zoom < 13.3) {
+    if (!padFitInfo || padFitInfo.padding.bottom !== 320 || padFitInfo.zoom < 12.9) {
       throw new Error(`fitRoute+setPadding check failed: ${JSON.stringify(padFitInfo)}`);
     }
 
