@@ -237,28 +237,6 @@ fun SkiWebMapCanvas(
                     .build()
             }
 
-            LaunchedEffect(assetLoader) {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
-                    runCatching {
-                        val sw = ServiceWorkerControllerCompat.getInstance()
-                        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BLOCK_NETWORK_LOADS)) {
-                            sw.serviceWorkerWebSettings.blockNetworkLoads = false
-                        }
-                        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
-                            sw.setServiceWorkerClient(
-                                object : ServiceWorkerClientCompat() {
-                                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse {
-                                        return interceptAssetUri(assetLoader, request.url)
-                                    }
-                                },
-                            )
-                        }
-                    }.onFailure {
-                        Log.w("SkiWebMapCanvas", "Failed to configure ServiceWorkerControllerCompat", it)
-                    }
-                }
-            }
-
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -406,6 +384,8 @@ fun SkiWebMapCanvas(
                             onResume()
                             resumeTimers()
                         }
+                        // Configure ServiceWorker interceptor synchronously before loadUrl so worker fetches never race
+                        configureServiceWorker(assetLoader)
                         val initialUrl = "$ASSET_ORIGIN/assets/map/index.html?theme=$themeStr&is3d=${if (is3dView) "1" else "0"}"
                         loadUrl(initialUrl)
                         webViewRef = this
@@ -455,6 +435,27 @@ fun SkiWebMapCanvas(
                 }
             }
         }
+    }
+}
+
+private fun configureServiceWorker(assetLoader: WebViewAssetLoader) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) return
+    runCatching {
+        val sw = ServiceWorkerControllerCompat.getInstance()
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BLOCK_NETWORK_LOADS)) {
+            sw.serviceWorkerWebSettings.blockNetworkLoads = false
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
+            sw.setServiceWorkerClient(
+                object : ServiceWorkerClientCompat() {
+                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse {
+                        return interceptAssetUri(assetLoader, request.url)
+                    }
+                },
+            )
+        }
+    }.onFailure {
+        Log.w("SkiWebMapCanvas", "Failed to configure ServiceWorkerControllerCompat", it)
     }
 }
 

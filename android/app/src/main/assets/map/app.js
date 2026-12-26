@@ -12,11 +12,28 @@
     zoom: 13.55,
     pitch3d: 46,
   };
-  const MAX_BOUNDS = [
-    [-120.078, 38.460],
-    [-120.028, 38.508],
-  ];
+  const MIN_ZOOM = 12.8;
+  const MAX_ZOOM = 17.5;
+  const CENTER_BOUNDS = {
+    west: -120.070,
+    south: 38.464,
+    east: -120.036,
+    north: 38.503,
+  };
   const TERRAIN_CFG = { source: 'dem', exaggeration: 1.35 };
+
+  function constrainCamera(lngLat, zoom) {
+    const rawLng = lngLat && Number.isFinite(lngLat.lng) ? lngLat.lng : DEFAULT_CAMERA.center[0];
+    const rawLat = lngLat && Number.isFinite(lngLat.lat) ? lngLat.lat : DEFAULT_CAMERA.center[1];
+    const rawZoom = Number.isFinite(zoom) ? zoom : DEFAULT_CAMERA.zoom;
+    const clampedLng = Math.min(CENTER_BOUNDS.east, Math.max(CENTER_BOUNDS.west, rawLng));
+    const clampedLat = Math.min(CENTER_BOUNDS.north, Math.max(CENTER_BOUNDS.south, rawLat));
+    const clampedZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, rawZoom));
+    return {
+      center: new maplibregl.LngLat(clampedLng, clampedLat),
+      zoom: clampedZoom,
+    };
+  }
 
   document.documentElement.style.background = currentTheme === 'dark' ? '#0B0B0C' : '#F3F7FB';
   document.body.style.background = currentTheme === 'dark' ? '#0B0B0C' : '#F3F7FB';
@@ -53,6 +70,10 @@
   let lastBearingPostMs = 0;
   let themeSeq = 0;
   let contextLostTimer = null;
+  let isReclamping = false;
+  let lastFitRouteBounds = null;
+  let lastFitRouteExtra = null;
+  let lastFitRouteAtMs = 0;
 
   function emptyFc() {
     return { type: 'FeatureCollection', features: [] };
@@ -249,10 +270,11 @@
       bearing: DEFAULT_CAMERA.bearing,
       zoom: DEFAULT_CAMERA.zoom,
       pitch: is3d ? DEFAULT_CAMERA.pitch3d : 0,
-      minZoom: 12.6,
-      maxZoom: 17.5,
+      minZoom: MIN_ZOOM,
+      maxZoom: MAX_ZOOM,
       maxPitch: 56,
-      maxBounds: MAX_BOUNDS,
+      renderWorldCopies: false,
+      transformConstrain: constrainCamera,
       attributionControl: false,
       pitchWithRotate: true,
       dragRotate: true,
@@ -278,6 +300,8 @@
 
     map.on('dragstart', () => {
       userPanPauseUntilMs = Date.now() + 8000;
+      lastFitRouteBounds = null;
+      lastFitRouteExtra = null;
     });
 
     map.on('error', (ev) => {
@@ -311,7 +335,29 @@
 
     map.on('click', handleMapClick);
     map.on('rotate', () => emitCameraState(false));
-    map.on('moveend', () => emitCameraState(true));
+    map.on('moveend', () => {
+      if (!isReclamping && map) {
+        const c = map.getCenter();
+        const z = map.getZoom();
+        const outOfBounds =
+          c.lng < CENTER_BOUNDS.west - 1e-6 ||
+          c.lng > CENTER_BOUNDS.east + 1e-6 ||
+          c.lat < CENTER_BOUNDS.south - 1e-6 ||
+          c.lat > CENTER_BOUNDS.north + 1e-6 ||
+          z < MIN_ZOOM - 1e-4 ||
+          z > MAX_ZOOM + 1e-4;
+        if (outOfBounds) {
+          isReclamping = true;
+          try {
+            const clamped = constrainCamera(c, z);
+            map.jumpTo({ center: clamped.center, zoom: clamped.zoom });
+          } finally {
+            isReclamping = false;
+          }
+        }
+      }
+      emitCameraState(true);
+    });
   }
 
   window.SkiNavMap = {
@@ -332,7 +378,9 @@
       map.setStyle(style);
     },
     set3d(enabled) {
-      is3d = Boolean(enabled);
+      const next = Boolean(enabled);
+      if (map && next === is3d && Boolean(map.getTerrain()) === next) return;
+      is3d = next;
       if (!map) return;
       try {
         map.setTerrain(is3d ? TERRAIN_CFG : null);
@@ -349,6 +397,10 @@
     },
     setRoute(routeGeoJson) {
       currentRouteGeoJson = routeGeoJson && routeGeoJson.features ? routeGeoJson : emptyFc();
+      if (!currentRouteGeoJson.features || currentRouteGeoJson.features.length === 0) {
+        lastFitRouteBounds = null;
+        lastFitRouteExtra = null;
+      }
       if (map) {
         const src = map.getSource('route-src');
         if (src) src.setData(currentRouteGeoJson);
@@ -356,6 +408,9 @@
     },
     fitRoute(bounds, extraPadding) {
       if (!map || !bounds) return;
+      lastFitRouteBounds = bounds;
+      lastFitRouteExtra = extraPadding || null;
+      lastFitRouteAtMs = performance.now();
       const container = map.getContainer();
       const cw = container ? container.clientWidth : 400;
       const ch = container ? container.clientHeight : 800;
@@ -412,13 +467,27 @@
     },
     setPadding(padding) {
       if (!padding) return;
-      currentPadding = {
+      const nextPad = {
         top: Number(padding.top) || 0,
         bottom: Number(padding.bottom) || 0,
         left: Number(padding.left) || 0,
         right: Number(padding.right) || 0,
       };
-      if (map) map.setPadding(currentPadding);
+      if (
+        nextPad.top === currentPadding.top &&
+        nextPad.bottom === currentPadding.bottom &&
+        nextPad.left === currentPadding.left &&
+        nextPad.right === currentPadding.right
+      ) {
+        return;
+      }
+      currentPadding = nextPad;
+      if (map) {
+        map.setPadding(currentPadding);
+        if (lastFitRouteBounds && performance.now() - lastFitRouteAtMs < 900) {
+          window.SkiNavMap.fitRoute(lastFitRouteBounds, lastFitRouteExtra);
+        }
+      }
     },
     setGps(fix, headingUp, isNavigating) {
       currentGpsFix = fix || null;

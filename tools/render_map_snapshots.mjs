@@ -297,6 +297,100 @@ async function main() {
     await page.screenshot({ path: path.join(outDir, '06-overhead-2d-day.png') });
     console.log('Saved 06-overhead-2d-day.png');
 
+    // 7. Automated 2D & 3D zoomed-out boundary, OOB clamp, 3D dragPan & fitRoute+setPadding regression check
+    const boundaryCheck = await page.evaluate(async () => {
+      const MIN_Z = 12.8;
+      const MAX_Z = 17.5;
+      const BOUNDS = { west: -120.070, south: 38.464, east: -120.036, north: 38.503 };
+      const extremes = [
+        { name: 'Grizzly Bowl bottom', center: [-120.044, 38.501] },
+        { name: 'Polar Express base', center: [-120.067, 38.483] },
+        { name: 'Village Side bottom', center: [-120.056, 38.466] },
+        { name: 'Koala Top', center: [-120.039, 38.490] },
+      ];
+      const oobCases = [
+        { name: 'SW OOB', target: [-120.20, 38.30], zoom: 11.0, expect: [BOUNDS.west, BOUNDS.south], expectZ: MIN_Z },
+        { name: 'NE OOB', target: [-119.90, 38.60], zoom: 11.0, expect: [BOUNDS.east, BOUNDS.north], expectZ: MIN_Z },
+        { name: 'NW OOB', target: [-120.20, 38.60], zoom: 20.0, expect: [BOUNDS.west, BOUNDS.north], expectZ: MAX_Z },
+        { name: 'SE OOB', target: [-119.90, 38.30], zoom: 20.0, expect: [BOUNDS.east, BOUNDS.south], expectZ: MAX_Z },
+      ];
+      const results = [];
+      const assertNear = (label, info, expectedLng, expectedLat, expectedZoom) => {
+        if (!info || !info.center) throw new Error(`${label}: missing debug info`);
+        const dlng = Math.abs(info.center.lng - expectedLng);
+        const dlat = Math.abs(info.center.lat - expectedLat);
+        const dz = Math.abs(info.zoom - expectedZoom);
+        if (dlng >= 0.001 || dlat >= 0.001 || dz >= 0.02) {
+          throw new Error(
+            `${label} failed: got (${info.center.lng.toFixed(5)}, ${info.center.lat.toFixed(5)}) z=${info.zoom.toFixed(3)}, expected (${expectedLng}, ${expectedLat}) z=${expectedZoom}`,
+          );
+        }
+        results.push({ label, lng: info.center.lng, lat: info.center.lat, zoom: info.zoom });
+      };
+
+      window.SkiNavMap.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+      for (const mode of [
+        { name: '2D', is3d: false, pitch: 0 },
+        { name: '3D', is3d: true, pitch: 46 },
+      ]) {
+        window.SkiNavMap.set3d(mode.is3d);
+        for (const ex of extremes) {
+          window.SkiNavMap.setCamera({ center: ex.center, zoom: MIN_Z, pitch: mode.pitch, bearing: 202 });
+          await window.SkiNavMap.waitIdle();
+          assertNear(`${mode.name} z${MIN_Z} ${ex.name}`, window.SkiNavMap.getDebugInfo(), ex.center[0], ex.center[1], MIN_Z);
+        }
+        for (const c of oobCases) {
+          window.SkiNavMap.setCamera({ center: c.target, zoom: c.zoom, pitch: mode.pitch, bearing: 202 });
+          await window.SkiNavMap.waitIdle();
+          assertNear(`${mode.name} ${c.name}`, window.SkiNavMap.getDebugInfo(), c.expect[0], c.expect[1], c.expectZ);
+        }
+      }
+
+      // Theme reload must preserve transformConstrain
+      await window.SkiNavMap.setTheme('dark');
+      await window.SkiNavMap.waitIdle();
+      window.SkiNavMap.setCamera({ center: [-120.20, 38.30], zoom: 11.0, pitch: 46, bearing: 202 });
+      await window.SkiNavMap.waitIdle();
+      assertNear('Post-setTheme SW OOB clamp', window.SkiNavMap.getDebugInfo(), BOUNDS.west, BOUNDS.south, MIN_Z);
+
+      return results;
+    });
+
+    // Real pointer dragPan in 3D at MIN_ZOOM from SW corner (exercises recalculateZoomAndCenter / moveend guard)
+    await page.mouse.move(224, 500);
+    await page.mouse.down();
+    await page.mouse.move(380, 780, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    const dragInfo = await page.evaluate(async () => {
+      await window.SkiNavMap.waitIdle();
+      return window.SkiNavMap.getDebugInfo();
+    });
+    if (
+      dragInfo.center.lng < -120.070 - 1e-4 ||
+      dragInfo.center.lng > -120.036 + 1e-4 ||
+      dragInfo.center.lat < 38.464 - 1e-4 ||
+      dragInfo.center.lat > 38.503 + 1e-4 ||
+      dragInfo.zoom < 12.8 - 0.02
+    ) {
+      throw new Error(`3D dragPan escaped bounds: ${JSON.stringify(dragInfo)}`);
+    }
+
+    // fitRoute followed immediately by setPadding (simulates RoutePreviewSheet layout measurement next frame)
+    const padFitInfo = await page.evaluate(async (r) => {
+      window.SkiNavMap.setPadding({ top: 96, bottom: 92, left: 0, right: 0 });
+      window.SkiNavMap.setRoute(r.geoJson);
+      window.SkiNavMap.fitRoute(r.bounds);
+      window.SkiNavMap.setPadding({ top: 96, bottom: 320, left: 0, right: 0 });
+      await window.SkiNavMap.waitIdle();
+      return window.SkiNavMap.getDebugInfo();
+    }, sampleRoute);
+    if (!padFitInfo || padFitInfo.padding.bottom !== 320 || padFitInfo.zoom < 13.3) {
+      throw new Error(`fitRoute+setPadding check failed: ${JSON.stringify(padFitInfo)}`);
+    }
+
+    console.log(`Boundary/drag/padding checks passed (${boundaryCheck.length + 2} assertions)`);
+
     if (externalRequests.length > 0) {
       throw new Error(`Offline violation! External requests: ${externalRequests.join(', ')}`);
     }
