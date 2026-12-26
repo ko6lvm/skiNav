@@ -1,0 +1,144 @@
+name: skiNav CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: skinav-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pack-and-worker:
+    name: Pack Builder & Status Worker Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Pillow for pack-builder tests
+        run: python3 -m pip install --quiet Pillow
+      - name: Run pack-builder unit and Bear Valley pack tests
+        working-directory: pack-builder
+        run: python3 -m unittest discover -s tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check and test Cloudflare status-worker
+        working-directory: status-worker
+        run: |
+          npm run check
+          npm test
+
+  android-core:
+    name: Android Core Pure-JVM Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run :core tests against bundled Bear Valley pack
+        working-directory: android
+        run: ./gradlew -PenableAndroid=false :core:test --stacktrace
+
+  android-app:
+    name: Android App Debug APK
+    needs: [pack-and-worker, android-core]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Accept Android SDK licenses & install API 36
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Decode optional release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.keystore"
+            chmod 600 "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          fi
+      - name: Build skiNav Debug APK & Bundle
+        working-directory: android
+        run: ./gradlew -PenableAndroid=true :app:assembleDebug :app:bundleDebug --stacktrace
+      - name: Build skiNav Signed Release APK & AAB (when keystore configured)
+        if: ${{ env.ANDROID_KEYSTORE_PATH != '' }}
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew -PenableAndroid=true :app:assembleRelease :app:bundleRelease --stacktrace
+      - name: Upload skiNav Android Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skinav-android-builds
+          path: |
+            android/app/build/outputs/apk/**/*.apk
+            android/app/build/outputs/bundle/**/*.aab
+      - name: Setup Node.js for Firebase App Distribution
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Distribute Android APK to Firebase App Distribution
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+        shell: bash
+        env:
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_GROUPS: ${{ vars.FIREBASE_GROUPS }}
+          FIREBASE_SERVICE_ACCOUNT_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_KEY" ] || [ -z "$FIREBASE_APP_ID" ]; then
+            echo "Skipping Firebase App Distribution (FIREBASE_SERVICE_ACCOUNT_KEY or FIREBASE_APP_ID not set)"
+            exit 0
+          fi
+          APP_ID="$FIREBASE_APP_ID"
+          TARGET_GROUPS="${FIREBASE_GROUPS:-main-beta}"
+          CRED_FILE="$RUNNER_TEMP/firebase-sa.json"
+          NOTES_FILE="$RUNNER_TEMP/firebase-release-notes.txt"
+          trap 'rm -f "$CRED_FILE" "$NOTES_FILE"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_KEY" > "$CRED_FILE"
+          chmod 600 "$CRED_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$CRED_FILE"
+
+          APK_PATH="$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' ! -name '*unsigned*' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$APK_PATH" ]; then
+            APK_PATH="$(find android/app/build/outputs/apk/debug -maxdepth 2 -name '*.apk' 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "No Android APK found to distribute" >&2
+            exit 1
+          fi
+          echo "Distributing APK: $APK_PATH (groups: $TARGET_GROUPS)"
+
+          {
+            echo "Branch: ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+            echo ""
+            git log -1 --pretty="format:%s%n%n%b"
+          } | head -c 16000 > "$NOTES_FILE"
+
+          npx --yes firebase-tools appdistribution:distribute "$APK_PATH" \
+            --app "$APP_ID" \
+            --groups "$TARGET_GROUPS" \
+            --release-notes-file "$NOTES_FILE"

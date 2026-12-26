@@ -1,0 +1,154 @@
+package org.ko6lvm.skinav.core.pack
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.ko6lvm.skinav.core.model.*
+
+object ResortPackLoader {
+    fun load(manifestJson: String, graphJson: String): ResortGraph {
+        val m = JSONObject(manifestJson)
+        val hoursObj = m.getJSONObject("defaultHours")
+        val bboxObj = m.getJSONObject("bbox")
+        val manifest = ResortManifest(
+            schemaVersion = m.getInt("schemaVersion"),
+            packVersion = m.getString("packVersion"),
+            resortId = m.getString("resortId"),
+            name = m.getString("name"),
+            shortName = m.optString("shortName", m.getString("name")),
+            timezone = m.optString("timezone", "America/Los_Angeles"),
+            icecoastSlug = m.optString("icecoastSlug", ""),
+            isUpsideDown = m.optBoolean("isUpsideDown", false),
+            primaryLodgePoiId = m.getString("primaryLodgePoiId"),
+            defaultHours = OperatingHours(
+                openLocal = hoursObj.optString("openLocal", "09:00"),
+                weekdayCloseLocal = hoursObj.optString("weekdayCloseLocal", "15:30"),
+                weekendCloseLocal = hoursObj.optString("weekendCloseLocal", "16:00"),
+                closingWarnBufferMin = hoursObj.optInt("closingWarnBufferMin", 15),
+            ),
+            bbox = BoundingBox(
+                south = bboxObj.getDouble("south"),
+                west = bboxObj.getDouble("west"),
+                north = bboxObj.getDouble("north"),
+                east = bboxObj.getDouble("east"),
+            ),
+        )
+
+        val g = JSONObject(graphJson)
+        val nodes = LinkedHashMap<String, GraphNode>()
+        val nodesArr = g.getJSONArray("nodes")
+        for (i in 0 until nodesArr.length()) {
+            val n = nodesArr.getJSONObject(i)
+            val id = n.getString("id")
+            nodes[id] = GraphNode(
+                id = id,
+                lat = n.getDouble("lat"),
+                lon = n.getDouble("lon"),
+                eleM = n.getDouble("eleM"),
+                label = n.optStringOrNull("label"),
+            )
+        }
+
+        val edges = ArrayList<GraphEdge>()
+        val edgesArr = g.getJSONArray("edges")
+        for (i in 0 until edgesArr.length()) {
+            val e = edgesArr.getJSONObject(i)
+            val coordsArr = e.getJSONArray("coords")
+            val coords = ArrayList<LatLon>(coordsArr.length())
+            for (j in 0 until coordsArr.length()) {
+                val pt = coordsArr.getJSONArray(j)
+                coords.add(LatLon(pt.getDouble(0), pt.getDouble(1)))
+            }
+            edges.add(
+                GraphEdge(
+                    id = e.getString("id"),
+                    from = e.getString("from"),
+                    to = e.getString("to"),
+                    kind = EdgeKind.fromWire(e.getString("kind")),
+                    name = e.getString("name"),
+                    lengthM = e.getDouble("lengthM"),
+                    eleDeltaM = e.getDouble("eleDeltaM"),
+                    avgGradePct = e.getDouble("avgGradePct"),
+                    maxGradePct = e.getDouble("maxGradePct"),
+                    coords = coords,
+                    difficulty = e.optStringOrNull("difficulty")?.let(Difficulty::fromWire),
+                    trailId = e.optStringOrNull("trailId"),
+                    liftId = e.optStringOrNull("liftId"),
+                    statusKey = e.optStringOrNull("statusKey"),
+                    durationSec = if (e.has("durationSec") && !e.isNull("durationSec")) e.getDouble("durationSec") else null,
+                    isVillageSide = e.optBoolean("isVillageSide", false),
+                    isBowl = e.optBoolean("isBowl", false),
+                    isGlade = e.optBoolean("isGlade", false),
+                    isMogul = e.optBoolean("isMogul", false),
+                )
+            )
+        }
+
+        val lifts = LinkedHashMap<String, LiftInfo>()
+        val liftsArr = g.getJSONArray("lifts")
+        for (i in 0 until liftsArr.length()) {
+            val l = liftsArr.getJSONObject(i)
+            val id = l.getString("id")
+            lifts[id] = LiftInfo(
+                id = id,
+                name = l.getString("name"),
+                statusKey = l.optString("statusKey", id),
+                type = LiftType.fromWire(l.optStringOrNull("type")),
+                occupancy = l.optInt("occupancy", 2),
+                speedMps = l.optDouble("speedMps", 2.2),
+                durationSec = l.optDouble("durationSec", 180.0),
+                lengthM = l.optDouble("lengthM", 0.0),
+                verticalM = l.optDouble("verticalM", 0.0),
+                baseNodeId = l.getString("baseNodeId"),
+                topNodeId = l.getString("topNodeId"),
+                baseEleM = l.optDouble("baseEleM", 0.0),
+                topEleM = l.optDouble("topEleM", 0.0),
+                zone = l.optStringOrNull("zone"),
+            )
+        }
+
+        val trails = LinkedHashMap<String, TrailInfo>()
+        val trailsArr = g.getJSONArray("trails")
+        for (i in 0 until trailsArr.length()) {
+            val t = trailsArr.getJSONObject(i)
+            val id = t.getString("id")
+            trails[id] = TrailInfo(
+                id = id,
+                name = t.getString("name"),
+                statusKey = t.optString("statusKey", id),
+                difficulty = Difficulty.fromWire(t.optStringOrNull("difficulty")),
+                isVillageSide = t.optBoolean("isVillageSide", false),
+                isBowl = t.optBoolean("isBowl", false),
+                isGlade = t.optBoolean("isGlade", false),
+                isMogul = t.optBoolean("isMogul", false),
+                topNodeId = t.getString("topNodeId"),
+                bottomNodeId = t.getString("bottomNodeId"),
+                topEleM = t.optDouble("topEleM", 0.0),
+                bottomEleM = t.optDouble("bottomEleM", 0.0),
+                lengthM = t.optDouble("lengthM", 0.0),
+                zone = t.optStringOrNull("zone"),
+            )
+        }
+
+        val pois = LinkedHashMap<String, PoiInfo>()
+        val poisArr: JSONArray = g.getJSONArray("pois")
+        for (i in 0 until poisArr.length()) {
+            val p = poisArr.getJSONObject(i)
+            val id = p.getString("id")
+            pois[id] = PoiInfo(
+                id = id,
+                name = p.getString("name"),
+                category = PoiCategory.fromWire(p.optStringOrNull("category")),
+                nodeId = p.getString("nodeId"),
+                lat = p.getDouble("lat"),
+                lon = p.getDouble("lon"),
+                eleM = p.optDouble("eleM", 0.0),
+                description = p.optString("description", ""),
+            )
+        }
+
+        return ResortGraph(manifest, nodes, edges, lifts, trails, pois)
+    }
+
+    private fun JSONObject.optStringOrNull(key: String): String? =
+        if (has(key) && !isNull(key)) optString(key).takeIf { it.isNotEmpty() } else null
+}

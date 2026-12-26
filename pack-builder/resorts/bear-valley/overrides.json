@@ -1,0 +1,302 @@
+{
+  "resortId": "bear-valley",
+  "name": "Bear Valley Mountain Resort",
+  "shortName": "Bear Valley",
+  "schemaVersion": 1,
+  "packVersion": "2026.12.25-1",
+  "timezone": "America/Los_Angeles",
+  "icecoastSlug": "bear-valley-mountain-resort",
+  "isUpsideDown": true,
+  "primaryLodgePoiId": "poi:day-lodge",
+  "defaultHours": {
+    "openLocal": "09:00",
+    "weekdayCloseLocal": "15:30",
+    "weekendCloseLocal": "16:00",
+    "closingWarnBufferMin": 15
+  },
+  "bbox": {
+    "south": 38.460,
+    "west": -120.074,
+    "north": 38.506,
+    "east": -120.032
+  },
+  "osmBbox": {
+    "south": 38.45,
+    "west": -120.09,
+    "north": 38.53,
+    "east": -119.99
+  },
+  "skipOsmWayIds": [258027230],
+  "snapping": {
+    "crossingSplitEnabled": true,
+    "tJunctionSnapM": 20.0,
+    "trailEndpointSnapM": 46.0,
+    "trailEndpointMaxUphillM": 3.0,
+    "liftBaseSnapM": 55.0,
+    "liftTopSnapM": 50.0,
+    "liftSnapOverrides": {
+      "grizzly": {
+        "baseSnapM": 120.0,
+        "topSnapM": 85.0
+      },
+      "mokelumne-express": {
+        "baseSnapM": 55.0,
+        "topSnapM": 85.0
+      }
+    }
+  },
+  "lifts": [
+    {
+      "id": "mokelumne-express",
+      "name": "Mokelumne Express",
+      "osmWayId": 258027231,
+      "type": "detachable_chair",
+      "occupancy": 6,
+      "durationSec": 174,
+      "speedMps": 5.4,
+      "zone": "Frontside",
+      "icecoastAliases": ["MOKELUMNE EXPRESS"]
+    },
+    {
+      "id": "polar-express",
+      "name": "Polar Express",
+      "osmWayId": 258027409,
+      "type": "detachable_chair",
+      "occupancy": 4,
+      "speedMps": 5.0,
+      "zone": "Backside",
+      "icecoastAliases": ["POLAR EXPRESS"]
+    },
+    {
+      "id": "koala",
+      "name": "Koala",
+      "osmWayId": 10282436,
+      "type": "fixed_chair",
+      "occupancy": 4,
+      "speedMps": 2.3,
+      "zone": "Frontside - Koala",
+      "icecoastAliases": ["KOALA"]
+    },
+    {
+      "id": "grizzly",
+      "name": "Grizzly",
+      "osmWayId": 10282429,
+      "type": "fixed_chair",
+      "occupancy": 2,
+      "speedMps": 2.2,
+      "zone": "Lower Mountain - Grizzly Bowl",
+      "icecoastAliases": ["GRIZZLY"]
+    },
+    {
+      "id": "pooh-bear",
+      "name": "Pooh Bear",
+      "osmWayId": 28395593,
+      "type": "fixed_chair",
+      "occupancy": 3,
+      "speedMps": 2.2,
+      "zone": "Backside",
+      "icecoastAliases": ["POOH CHAIR", "Pooh Bear"]
+    },
+    {
+      "id": "cub",
+      "name": "Cub",
+      "osmWayId": 258027232,
+      "type": "fixed_chair",
+      "occupancy": 3,
+      "speedMps": 2.1,
+      "zone": "Frontside",
+      "icecoastAliases": ["CUB"]
+    },
+    {
+      "id": "super-cub",
+      "name": "Super Cub",
+      "osmWayId": 258027229,
+      "type": "fixed_chair",
+      "occupancy": 2,
+      "speedMps": 2.1,
+      "zone": "Frontside",
+      "icecoastAliases": ["SUPER CUB"]
+    },
+    {
+      "id": "panda",
+      "name": "Panda",
+      "osmWayId": 258027228,
+      "type": "magic_carpet",
+      "occupancy": 1,
+      "speedMps": 0.7,
+      "zone": "Frontside",
+      "icecoastAliases": ["PANDA"]
+    },
+    {
+      "id": "lil-cub",
+      "name": "Lil' Cub",
+      "osmWayId": 1565059116,
+      "type": "magic_carpet",
+      "occupancy": 1,
+      "speedMps": 0.7,
+      "zone": "Frontside",
+      "reverseWay": true,
+      "icecoastAliases": ["LIFT - LITTLE CUB CARPET", "Lil' Cub"]
+    }
+  ],
+  "trailDifficultyOverrides": {
+    "Bronco": "black",
+    "Lower Snow Valley": "black",
+    "East Ridge": "black"
+  },
+  "trailAliases": {
+    "Bruc's Run": "Bruce's Run",
+    "Murry's Meadow": "Maury's Meadow",
+    "Red Barron": "Red Baron",
+    "Porrige Bowl": "Porridge Bowl",
+    "Kohoutek Gully": "Kohoutek Gulley",
+    "Sea of Hunt": "Sea Hunt",
+    "Spring Gap Road": "Spring Gap"
+  },
+  "liftLineDisambiguation": [
+    { "targetName": "Lift Line - Koala", "nearLat": 38.4907, "nearLon": -120.0420 },
+    { "targetName": "Lift Line - Mokelumne Express", "nearLat": 38.4899, "nearLon": -120.0491 }
+  ],
+  "villageSideTrails": [
+    "Applebonkers East",
+    "Applebonkers West",
+    "Bruce's Run",
+    "East Bowl",
+    "East Ridge",
+    "Greg's Way",
+    "Home Run",
+    "Inner Space",
+    "Lunch Run",
+    "Mayan Ruins",
+    "Outer Space",
+    "Patty's Way",
+    "Schimke's",
+    "School House Ridge",
+    "Sea Hunt",
+    "Sea of Holes",
+    "Single Tree Slot",
+    "Sunrise",
+    "West Finger",
+    "Wild Wild West"
+  ],
+  "bowlTrails": [
+    "Infinity Bowl",
+    "Fool's Bowl",
+    "Porridge Bowl",
+    "Inner Space",
+    "Outer Space",
+    "East Bowl",
+    "Sunspot",
+    "Strawberry Fields",
+    "Little Strawberry",
+    "Maury's Meadow"
+  ],
+  "gladeTrails": [
+    "Enchanted Forest",
+    "Six Dead Trees",
+    "Single Tree Slot",
+    "Shady Grove"
+  ],
+  "mogulTrails": [],
+  "explicitLiftConnectors": [
+    {
+      "liftId": "grizzly",
+      "end": "top",
+      "toOsmWayIds": [371280875, 1156122849, 1156122846],
+      "note": "Ensure Grizzly unload reaches Lodge Run back to Day Lodge instead of trapping skiers on Red Baron"
+    }
+  ],
+  "explicitTrailDropIns": [
+    {
+      "fromNodeId": "poi:day-lodge",
+      "toTrailNames": ["Orvis Saddle", "Upper Snow Valley", "Tortilla Flats"],
+      "note": "Upside-down drop-in from Bear Valley Day Lodge into Grizzly Bowl runs"
+    }
+  ],
+  "pois": [
+    {
+      "id": "poi:day-lodge",
+      "name": "Bear Valley Day Lodge",
+      "category": "lodge",
+      "lat": 38.49259,
+      "lon": -120.04425,
+      "description": "Main mid-mountain base lodge, tickets, rentals & warming area"
+    },
+    {
+      "id": "poi:main-parking",
+      "name": "Main Parking Lot",
+      "category": "parking",
+      "lat": 38.49290,
+      "lon": -120.04319,
+      "description": "Primary Day Lodge parking lot (mid-mountain)"
+    },
+    {
+      "id": "poi:village-shuttle",
+      "name": "Village Shuttle Stop",
+      "category": "shuttle",
+      "lat": 38.49275,
+      "lon": -120.04365,
+      "description": "Complimentary shuttle between Mountain Day Lodge and Bear Valley Village"
+    },
+    {
+      "id": "poi:lodge-restrooms",
+      "name": "Day Lodge Restrooms",
+      "category": "restroom",
+      "lat": 38.49250,
+      "lon": -120.04440,
+      "description": "Restrooms inside the main Day Lodge"
+    },
+    {
+      "id": "poi:ski-patrol",
+      "name": "Ski Patrol / First Aid",
+      "category": "patrol",
+      "lat": 38.49245,
+      "lon": -120.04465,
+      "description": "Day Lodge first aid & ski patrol headquarters"
+    },
+    {
+      "id": "poi:lodge-dining",
+      "name": "Lodge Food & Dining",
+      "category": "food",
+      "lat": 38.49265,
+      "lon": -120.04410,
+      "description": "Cafeteria, café, and mountain grill"
+    },
+    {
+      "id": "poi:mokelumne-summit",
+      "name": "Mt. Reba Summit",
+      "category": "summit",
+      "lat": 38.48674,
+      "lon": -120.05264,
+      "description": "Top of Mokelumne Express & Polar Express (~8,480 ft)"
+    }
+  ],
+  "plazaWalkClusters": [
+    {
+      "name": "Day Lodge Plaza",
+      "poiIds": [
+        "poi:day-lodge",
+        "poi:main-parking",
+        "poi:village-shuttle",
+        "poi:lodge-restrooms",
+        "poi:ski-patrol",
+        "poi:lodge-dining"
+      ],
+      "liftBases": [
+        "mokelumne-express",
+        "cub",
+        "super-cub",
+        "koala",
+        "panda",
+        "lil-cub"
+      ]
+    }
+  ],
+  "syntheticLinks": [
+    {
+      "note": "Summit unload transfer between Mokelumne Express, Polar Express, and Pooh Bear tops",
+      "fromLiftTop": ["mokelumne-express", "polar-express", "pooh-bear"],
+      "bidirectional": true
+    }
+  ]
+}

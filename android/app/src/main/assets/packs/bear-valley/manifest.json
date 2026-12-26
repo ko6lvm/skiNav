@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "packVersion": "2026.12.25-1",
+  "resortId": "bear-valley",
+  "name": "Bear Valley Mountain Resort",
+  "shortName": "Bear Valley",
+  "timezone": "America/Los_Angeles",
+  "icecoastSlug": "bear-valley-mountain-resort",
+  "isUpsideDown": true,
+  "primaryLodgePoiId": "poi:day-lodge",
+  "defaultHours": {
+    "openLocal": "09:00",
+    "weekdayCloseLocal": "15:30",
+    "weekendCloseLocal": "16:00",
+    "closingWarnBufferMin": 15
+  },
+  "bbox": {
+    "south": 38.46,
+    "west": -120.074,
+    "north": 38.506,
+    "east": -120.032
+  },
+  "stats": {
+    "lifts": 9,
+    "trails": 97,
+    "villageSideTrails": 19,
+    "pois": 7,
+    "nodes": 290,
+    "edges": 556
+  },
+  "files": {
+    "graph": "graph.json",
+    "hillshade": "map/hillshade.png",
+    "hillshadeBounds": "map/hillshade_bounds.json",
+    "contours": "map/contours.geojson",
+    "trails": "map/trails.geojson",
+    "lifts": "map/lifts.geojson",
+    "pois": "map/pois.geojson",
+    "zones": "map/zones.geojson"
+  }
+}

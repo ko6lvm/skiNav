@@ -1,0 +1,11 @@
+name = "skinav-status-worker"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+CACHE_TTL_SECONDS = "900"
+STALE_WHILE_REVALIDATE_SECONDS = "1800"
+ICECOAST_BASE_URL = "https://api.icecoast.us/api/v1"
+
+# Configure your Icecoast API secret key before deploying:
+#   wrangler secret put ICECOAST_API_KEY

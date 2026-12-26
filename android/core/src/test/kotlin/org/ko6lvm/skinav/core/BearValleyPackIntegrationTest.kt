@@ -1,0 +1,98 @@
+package org.ko6lvm.skinav.core
+
+import org.ko6lvm.skinav.core.model.Difficulty
+import org.ko6lvm.skinav.core.pack.ResortPackLoader
+import org.ko6lvm.skinav.core.routing.*
+import org.ko6lvm.skinav.core.status.ManualOverride
+import org.ko6lvm.skinav.core.status.StatusMerger
+import java.io.File
+import java.time.ZonedDateTime
+import java.time.ZoneId
+import kotlin.test.*
+
+class BearValleyPackIntegrationTest {
+    private val packDir = File("../app/src/main/assets/packs/bear-valley")
+    private val graph = ResortPackLoader.load(
+        File(packDir, "manifest.json").readText(),
+        File(packDir, "graph.json").readText(),
+    )
+    private val laZone = ZoneId.of("America/Los_Angeles")
+    private val wed11am = ZonedDateTime.of(2026, 12, 23, 11, 0, 0, 0, laZone).toInstant().toEpochMilli()
+    private val wed1520 = ZonedDateTime.of(2026, 12, 23, 15, 20, 0, 0, laZone).toInstant().toEpochMilli()
+    private val openStatus = StatusMerger.merge("America/Los_Angeles", null, emptyMap(), emptyMap(), wed11am)
+
+    @Test
+    fun loadsBearValleyManifestAndNineLifts() {
+        assertEquals("bear-valley", graph.manifest.resortId)
+        assertTrue(graph.manifest.isUpsideDown)
+        assertEquals(9, graph.lifts.size)
+        assertTrue(graph.trails.size >= 90)
+        assertEquals(Difficulty.BLACK, graph.trails["bronco"]?.difficulty)
+        assertEquals(Difficulty.BLACK, graph.trails["lower-snow-valley"]?.difficulty)
+        assertEquals(Difficulty.BLACK, graph.trails["east-ridge"]?.difficulty)
+        assertTrue(graph.trails["east-ridge"]!!.isVillageSide)
+    }
+
+    @Test
+    fun routesGrizzlyBaseToDayLodgeWithoutVillageSide() {
+        val grizzlyBase = graph.lifts.getValue("grizzly").baseNodeId
+        val lodge = graph.manifest.primaryLodgePoiId
+        val route = SkiRouter.findRoute(graph, grizzlyBase, lodge, RoutePreferences(), openStatus, wed11am)
+        assertNotNull(route)
+        assertFalse(route.usesVillageSide)
+        assertTrue(route.liftCount >= 1)
+        assertTrue(route.steps.any { it.title.contains("Grizzly") })
+        assertEquals(ClosingWarningLevel.NONE, route.closingWarning.level)
+    }
+
+    @Test
+    fun closingTimeGuardWarnsOnLateWednesdayReturn() {
+        val polarBase = graph.lifts.getValue("polar-express").baseNodeId
+        val lodge = graph.manifest.primaryLodgePoiId
+        val route = SkiRouter.findRoute(graph, polarBase, lodge, RoutePreferences(), openStatus, wed1520)
+        assertNotNull(route)
+        assertTrue(route.closingWarning.level == ClosingWarningLevel.TIGHT || route.closingWarning.level == ClosingWarningLevel.MISSED)
+        assertNotNull(route.closingWarning.liftName)
+    }
+
+    @Test
+    fun blueDifficultyCapAndClosedLiftAvoidanceWork() {
+        val lodge = graph.manifest.primaryLodgePoiId
+        val polarBase = graph.lifts.getValue("polar-express").baseNodeId
+        val blueRoute = SkiRouter.findRoute(
+            graph, lodge, polarBase,
+            RoutePreferences(maxDifficulty = Difficulty.BLUE),
+            openStatus, wed11am,
+        )
+        assertNotNull(blueRoute)
+        assertTrue((blueRoute.maxDifficulty?.rank ?: 0) <= Difficulty.BLUE.rank)
+
+        val grizzlyClosed = StatusMerger.merge(
+            "America/Los_Angeles", null,
+            mapOf("grizzly" to ManualOverride(isOpen = false, setAtEpochMs = wed11am)),
+            emptyMap(), wed11am,
+        )
+        val grizzlyBase = graph.lifts.getValue("grizzly").baseNodeId
+        assertNull(SkiRouter.findRoute(graph, grizzlyBase, lodge, RoutePreferences(), grizzlyClosed, wed11am))
+    }
+
+    @Test
+    fun villageSideExcludedByDefaultAndRoutableWhenAllowed() {
+        val homeRun = graph.trails.values.first { it.name == "Home Run" }
+        val lodge = graph.manifest.primaryLodgePoiId
+        val blocked = SkiRouter.findRoute(
+            graph, lodge, homeRun.bottomNodeId,
+            RoutePreferences(allowVillageSide = false),
+            openStatus, wed11am,
+        )
+        assertNull(blocked)
+
+        val allowed = SkiRouter.findRoute(
+            graph, lodge, homeRun.bottomNodeId,
+            RoutePreferences(allowVillageSide = true),
+            openStatus, wed11am,
+        )
+        assertNotNull(allowed)
+        assertTrue(allowed.usesVillageSide)
+    }
+}

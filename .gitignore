@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Pack builder cache & build artifacts
+pack-builder/cache/
+pack-builder/dist/
+
+# Node / Cloudflare Worker
+status-worker/node_modules/
+status-worker/.wrangler/
+status-worker/.dev.vars
+
+# Android / Gradle
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+*.iml
+*.keystore
+*.jks
+
+# OS
+.DS_Store
+Thumbs.db
