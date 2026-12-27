@@ -114,7 +114,8 @@ class NavigationForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, SkiNavApplication.NAV_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_skinav)
+            .setColor(0xFF6D4EB3.toInt())
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)

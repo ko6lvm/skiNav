@@ -3,6 +3,13 @@ package org.ko6lvm.skinav.core.nav
 import org.ko6lvm.skinav.core.model.*
 import org.ko6lvm.skinav.core.routing.*
 import org.ko6lvm.skinav.core.status.MergedStatus
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.max
 
 data class GpsFix(
@@ -47,6 +54,7 @@ data class NavUpdate(
     val currentStep: NavStep,
     val nextStep: NavStep?,
     val distanceToNextStepM: Double,
+    val remainingDistanceM: Double = 0.0,
     val remainingDurationSec: Double,
     val activeLiftId: String?,
     val liftEtaSec: Double?,
@@ -55,6 +63,41 @@ data class NavUpdate(
     val voiceCue: VoiceCue?,
     val completedRecord: NavigatedRunRecord?,
 )
+
+data class ClosingClockInfo(
+    val arrivalLocal: String,
+    val closeTimeLocal: String,
+    val minutesUntilClose: Int,
+)
+
+object NavClock {
+    private val HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+    fun computeClosingInfo(
+        manifest: ResortManifest,
+        remainingDurationSec: Double,
+        nowEpochMs: Long,
+    ): ClosingClockInfo {
+        val zone = runCatching { ZoneId.of(manifest.timezone) }.getOrElse { ZoneId.of("America/Los_Angeles") }
+        val nowZdt = Instant.ofEpochMilli(nowEpochMs).atZone(zone)
+        val safeRemainingSec = if (remainingDurationSec.isFinite() && remainingDurationSec > 0.0) remainingDurationSec else 0.0
+        val arrivalZdt = nowZdt.plusSeconds(safeRemainingSec.toLong())
+        val isWeekend = nowZdt.dayOfWeek == DayOfWeek.SATURDAY || nowZdt.dayOfWeek == DayOfWeek.SUNDAY
+        val closeTimeLocal = if (isWeekend) {
+            manifest.defaultHours.weekendCloseLocal
+        } else {
+            manifest.defaultHours.weekdayCloseLocal
+        }
+        val closeTime = LocalTime.parse(closeTimeLocal, HH_MM)
+        val closeZdt = ZonedDateTime.of(nowZdt.toLocalDate(), closeTime, zone)
+        val minutesUntilClose = Duration.between(arrivalZdt, closeZdt).toMinutes().toInt()
+        return ClosingClockInfo(
+            arrivalLocal = arrivalZdt.format(HH_MM),
+            closeTimeLocal = closeTimeLocal,
+            minutesUntilClose = minutesUntilClose,
+        )
+    }
+}
 
 class NavigationEngine(
     private val graph: ResortGraph,
@@ -129,6 +172,7 @@ class NavigationEngine(
                 currentStep = arrStep,
                 nextStep = null,
                 distanceToNextStepM = 0.0,
+                remainingDistanceM = 0.0,
                 remainingDurationSec = 0.0,
                 activeLiftId = null,
                 liftEtaSec = null,
@@ -195,7 +239,14 @@ class NavigationEngine(
         } else {
             distToDest
         }
-        val remainingSec = route.steps.drop(currentStepIdx).sumOf { it.durationSec }
+        val activeProj = if (didReroute) GeoMath.projectToPolyline(fix.point, route.polyline) else proj
+        val remainingDist = if (activeProj.totalLengthM > 0.0) {
+            max(0.0, activeProj.totalLengthM - activeProj.alongM)
+        } else {
+            route.totalDistanceM
+        }
+        val curStepRemainingSec = remainingDurationForStep(fix.point, curStep, distToNext)
+        val remainingSec = curStepRemainingSec + route.steps.drop(currentStepIdx + 1).sumOf { it.durationSec }
 
         // 5. Optional concise cue generation (~100m pre-alert or lift transition)
         if (voiceCue == null && nextStep != null) {
@@ -217,6 +268,7 @@ class NavigationEngine(
             currentStep = curStep,
             nextStep = nextStep,
             distanceToNextStepM = distToNext,
+            remainingDistanceM = remainingDist,
             remainingDurationSec = remainingSec,
             activeLiftId = detectedLift?.first,
             liftEtaSec = liftEtaSec,
@@ -260,6 +312,41 @@ class NavigationEngine(
             }
         }
         return bestMatch
+    }
+
+    private fun remainingDurationForStep(
+        point: LatLon,
+        step: NavStep,
+        distToNext: Double,
+    ): Double {
+        if (step.distanceM <= 1.0) return step.durationSec
+        val remainingStepDist = if (step.edgeIds.isNotEmpty()) {
+            var bestEdgePos = -1
+            var bestEdgeDist = Double.POSITIVE_INFINITY
+            var bestProj: GeoMath.PolylineProjection? = null
+            for ((idx, eid) in step.edgeIds.withIndex()) {
+                val edge = graph.edgesById[eid] ?: continue
+                val p = GeoMath.projectToPolyline(point, edge.coords)
+                if (p.distanceM < bestEdgeDist) {
+                    bestEdgeDist = p.distanceM
+                    bestEdgePos = idx
+                    bestProj = p
+                }
+            }
+            if (bestProj != null && bestEdgePos >= 0) {
+                val remInEdge = max(0.0, bestProj.totalLengthM - bestProj.alongM)
+                val remAfterEdges = step.edgeIds.drop(bestEdgePos + 1).sumOf { eid ->
+                    graph.edgesById[eid]?.lengthM ?: 0.0
+                }
+                remInEdge + remAfterEdges
+            } else {
+                distToNext
+            }
+        } else {
+            distToNext
+        }
+        val fraction = (remainingStepDist / max(1.0, step.distanceM)).coerceIn(0.0, 1.0)
+        return step.durationSec * fraction
     }
 
     private fun resolveStepIndex(point: LatLon, route: SkiRoute, minIdx: Int): Int {

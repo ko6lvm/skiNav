@@ -92,6 +92,13 @@
         "type": "FeatureCollection",
         "features": []
       }
+    },
+    "selection-src": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": []
+      }
     }
   },
   "terrain": {
@@ -1339,6 +1346,27 @@
         ],
         "circle-stroke-color": "#FFFFFF",
         "circle-stroke-width": 2.5
+      }
+    },
+    {
+      "id": "selection-halo",
+      "type": "circle",
+      "source": "selection-src",
+      "paint": {
+        "circle-radius": 14,
+        "circle-color": "#6D4EB3",
+        "circle-opacity": 0.24
+      }
+    },
+    {
+      "id": "selection-pin",
+      "type": "circle",
+      "source": "selection-src",
+      "paint": {
+        "circle-radius": 7.5,
+        "circle-color": "#6D4EB3",
+        "circle-stroke-color": "#FFFFFF",
+        "circle-stroke-width": 2.8
       }
     },
     {

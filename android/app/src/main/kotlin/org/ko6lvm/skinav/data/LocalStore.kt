@@ -50,6 +50,42 @@ class LocalStore(private val context: Context) {
         prefs.edit().putString("map_theme_mode", mode.name).apply()
     }
 
+    fun loadRecentDestinations(): List<Pair<String, String>> {
+        val raw = prefs.getString("recent_destinations", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val seen = HashSet<Pair<String, String>>()
+            val out = ArrayList<Pair<String, String>>(MAX_RECENT_DESTINATIONS)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val kind = o.optString("kind").trim()
+                val id = o.optString("id").trim()
+                if (kind.isEmpty() || id.isEmpty()) continue
+                val pair = kind to id
+                if (seen.add(pair)) {
+                    out.add(pair)
+                    if (out.size >= MAX_RECENT_DESTINATIONS) break
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveRecentDestinations(list: List<Pair<String, String>>) {
+        val arr = JSONArray()
+        val seen = HashSet<Pair<String, String>>()
+        for ((kind, id) in list) {
+            val k = kind.trim()
+            val i = id.trim()
+            if (k.isEmpty() || i.isEmpty()) continue
+            val pair = k to i
+            if (!seen.add(pair)) continue
+            arr.put(JSONObject().put("kind", k).put("id", i))
+            if (arr.length() >= MAX_RECENT_DESTINATIONS) break
+        }
+        prefs.edit().putString("recent_destinations", arr.toString()).apply()
+    }
+
     fun loadPreferences(): RoutePreferences = RoutePreferences(
         maxDifficulty = Difficulty.fromWire(prefs.getString("max_diff", Difficulty.DOUBLE_BLACK.wire)),
         avoidMoguls = prefs.getBoolean("avoid_moguls", false),
@@ -185,5 +221,6 @@ class LocalStore(private val context: Context) {
 
     companion object {
         const val DEFAULT_WORKER_URL = "https://skinav-api.ko6lvm.org"
+        const val MAX_RECENT_DESTINATIONS = 8
     }
 }

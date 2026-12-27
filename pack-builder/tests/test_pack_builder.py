@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -203,8 +206,108 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             style = json.loads((web_map / f"style.{mode}.json").read_text(encoding="utf-8"))
             self.assertEqual(style["terrain"]["source"], "dem")
             self.assertEqual(style["sources"]["dem"]["bounds"], expected_bounds)
+            self.assertEqual(style["sources"]["dem"]["minzoom"], 12)
             self.assertEqual(style["sources"]["dem"]["maxzoom"], 13)
+            self.assertIn("selection-src", style["sources"])
+            self.assertEqual(style["sources"]["selection-src"]["type"], "geojson")
+            layer_ids = [layer["id"] for layer in style["layers"]]
+            self.assertIn("selection-halo", layer_ids)
+            self.assertIn("selection-pin", layer_ids)
+            ep_idx = layer_ids.index("route-endpoints-layer")
+            halo_idx = layer_ids.index("selection-halo")
+            pin_idx = layer_ids.index("selection-pin")
+            gps_idx = layer_ids.index("gps-layer")
+            self.assertGreater(halo_idx, ep_idx)
+            self.assertEqual(pin_idx, halo_idx + 1)
+            self.assertLess(pin_idx, gps_idx)
+            layers_by_id = {layer["id"]: layer for layer in style["layers"]}
+            self.assertEqual(layers_by_id["selection-halo"]["source"], "selection-src")
+            self.assertEqual(layers_by_id["selection-halo"]["type"], "circle")
+            self.assertEqual(layers_by_id["selection-pin"]["source"], "selection-src")
+            self.assertEqual(layers_by_id["selection-pin"]["type"], "circle")
             self.assertIn("sky", style)
+
+    def test_launcher_and_notification_icons(self) -> None:
+        res_dir = ROOT.parent / "android" / "app" / "src" / "main" / "res"
+        ns = {"android": "http://schemas.android.com/apk/res/android"}
+        a_attr = lambda elem, name: elem.attrib.get(f"{{{ns['android']}}}{name}")
+
+        def parse_mlz_vertices(path_data: str) -> list[tuple[float, float]]:
+            tokens = re.findall(r"[MLZmlz]|-?\d+(?:\.\d+)?", path_data)
+            pts: list[tuple[float, float]] = []
+            cmd = ""
+            i = 0
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok in ("M", "L", "Z", "m", "l", "z"):
+                    cmd = tok
+                    i += 1
+                    continue
+                if cmd in ("M", "L"):
+                    pts.append((float(tokens[i]), float(tokens[i + 1])))
+                    i += 2
+                else:
+                    raise AssertionError(f"Unsupported path command {cmd!r} in {path_data!r}")
+            return pts
+
+        adaptive_xml = ET.parse(res_dir / "mipmap-anydpi-v26" / "ic_launcher.xml").getroot()
+        mono_el = adaptive_xml.find("monochrome")
+        self.assertIsNotNone(mono_el)
+        assert mono_el is not None
+        self.assertEqual(a_attr(mono_el, "drawable"), "@drawable/ic_launcher_monochrome")
+
+        bg_xml = ET.parse(res_dir / "drawable" / "ic_launcher_background.xml").getroot()
+        bg_paths = bg_xml.findall("path")
+        self.assertEqual(len(bg_paths), 1)
+        self.assertEqual(a_attr(bg_paths[0], "fillColor"), "#FF0B0B0C")
+
+        fg_data: str | None = None
+        for icon_name in ("ic_launcher_foreground.xml", "ic_launcher_monochrome.xml"):
+            vec = ET.parse(res_dir / "drawable" / icon_name).getroot()
+            self.assertEqual(a_attr(vec, "width"), "108dp")
+            self.assertEqual(a_attr(vec, "height"), "108dp")
+            self.assertEqual(a_attr(vec, "viewportWidth"), "108")
+            self.assertEqual(a_attr(vec, "viewportHeight"), "108")
+            paths = vec.findall("path")
+            self.assertEqual(len(paths), 1)
+            p = paths[0]
+            self.assertEqual(a_attr(p, "fillColor"), "#FFFFFFFF")
+            self.assertEqual(a_attr(p, "fillType"), "evenOdd")
+            pd = a_attr(p, "pathData")
+            self.assertIsNotNone(pd)
+            assert pd is not None
+            if fg_data is None:
+                fg_data = pd
+            else:
+                self.assertEqual(pd, fg_data)
+            verts = parse_mlz_vertices(pd)
+            self.assertGreaterEqual(len(verts), 7)
+            for x, y in verts:
+                dist = math.hypot(x - 54.0, y - 54.0)
+                self.assertLessEqual(dist, 33.0, f"{icon_name} vertex ({x}, {y}) exceeds safe zone radius: {dist:.2f}")
+
+        stat_path = res_dir / "drawable" / "ic_stat_skinav.xml"
+        self.assertTrue(stat_path.is_file())
+        stat_vec = ET.parse(stat_path).getroot()
+        self.assertEqual(a_attr(stat_vec, "width"), "24dp")
+        self.assertEqual(a_attr(stat_vec, "height"), "24dp")
+        self.assertEqual(a_attr(stat_vec, "viewportWidth"), "24")
+        self.assertEqual(a_attr(stat_vec, "viewportHeight"), "24")
+        stat_paths = stat_vec.findall("path")
+        self.assertEqual(len(stat_paths), 1)
+        sp = stat_paths[0]
+        self.assertEqual(a_attr(sp, "fillColor"), "#FFFFFFFF")
+        self.assertEqual(a_attr(sp, "fillType"), "evenOdd")
+        spd = a_attr(sp, "pathData")
+        self.assertIsNotNone(spd)
+        assert spd is not None
+        sverts = parse_mlz_vertices(spd)
+        self.assertGreaterEqual(len(sverts), 7)
+        for x, y in sverts:
+            self.assertGreaterEqual(x, 2.0)
+            self.assertLessEqual(x, 22.0)
+            self.assertGreaterEqual(y, 5.0)
+            self.assertLessEqual(y, 19.0)
 
 
 if __name__ == "__main__":

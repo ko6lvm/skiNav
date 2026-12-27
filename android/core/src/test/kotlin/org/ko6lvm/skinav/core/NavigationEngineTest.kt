@@ -81,4 +81,86 @@ class NavigationEngineTest {
         val offMtn = SkiRouter.resolveDefaultStart(graph, org.ko6lvm.skinav.core.model.LatLon(37.7749, -122.4194), null)
         assertEquals(graph.manifest.primaryLodgePoiId, offMtn)
     }
+
+    @Test
+    fun remainingDistanceDecreasesMonotonicallyAndDurationSmoothsWithinStep() {
+        val grizzlyBase = graph.lifts.getValue("grizzly").baseNodeId
+        val lodge = graph.manifest.primaryLodgePoiId
+        val route = SkiRouter.findRoute(graph, grizzlyBase, lodge, RoutePreferences(), status, t0)
+        assertNotNull(route)
+
+        val engine = NavigationEngine(graph)
+        engine.start(route, t0)
+        val fixes = RouteSimulator.generateFixes(graph, route, t0, skiSpeedMps = 12.0, liftSpeedMps = 5.0)
+        val updates = ArrayList<NavUpdate>()
+        var arrivedUpdate: NavUpdate? = null
+        for (fix in fixes) {
+            val u = engine.update(fix, RoutePreferences(), status) ?: break
+            if (u.motionState == NavMotionState.ARRIVED) {
+                arrivedUpdate = u
+                break
+            }
+            assertFalse(u.didReroute, "Expected simulator fixes to stay on route")
+            updates.add(u)
+        }
+
+        assertTrue(updates.size >= 10, "Expected sufficient on-route updates")
+        val distinctSteps = updates.map { it.currentStep.stepIndex }.distinct()
+        assertTrue(distinctSteps.size >= 2, "Expected multi-step route, got $distinctSteps")
+
+        for (i in 1 until updates.size) {
+            assertTrue(
+                updates[i].remainingDistanceM <= updates[i - 1].remainingDistanceM + 0.5,
+                "remainingDistanceM increased at $i: ${updates[i - 1].remainingDistanceM} -> ${updates[i].remainingDistanceM}",
+            )
+        }
+        assertTrue(
+            updates.first().remainingDistanceM > updates.last().remainingDistanceM + 100.0,
+            "Expected remainingDistanceM to decrease substantially along route",
+        )
+
+        val longestStepUpdates = updates
+            .groupBy { it.currentStep.stepIndex }
+            .values
+            .maxByOrNull { it.size }
+            .orEmpty()
+        assertTrue(longestStepUpdates.size >= 5, "Expected at least 5 fixes in a single step")
+        val distinctDurations = longestStepUpdates.map { it.remainingDurationSec }.distinct()
+        assertTrue(distinctDurations.size >= 3, "Expected smooth decreasing remainingDurationSec within a step")
+        for (i in 1 until longestStepUpdates.size) {
+            assertTrue(
+                longestStepUpdates[i].remainingDurationSec <= longestStepUpdates[i - 1].remainingDurationSec + 0.2,
+                "remainingDurationSec increased within step at $i: ${longestStepUpdates[i - 1].remainingDurationSec} -> ${longestStepUpdates[i].remainingDurationSec}",
+            )
+        }
+        assertTrue(
+            longestStepUpdates.first().remainingDurationSec > longestStepUpdates.last().remainingDurationSec + 5.0,
+            "Expected remainingDurationSec to decrease meaningfully within a step",
+        )
+
+        assertNotNull(arrivedUpdate, "Expected arrival update")
+        assertEquals(0.0, arrivedUpdate.remainingDistanceM)
+        assertEquals(0.0, arrivedUpdate.remainingDurationSec)
+    }
+
+    @Test
+    fun navClockComputesWeekdayAndWeekendClosingInfo() {
+        val wedEpochMs = ZonedDateTime.of(2026, 12, 23, 14, 0, 0, 0, laZone).toInstant().toEpochMilli()
+        val weekdayInfo = NavClock.computeClosingInfo(graph.manifest, remainingDurationSec = 1800.0, nowEpochMs = wedEpochMs)
+        assertEquals("14:30", weekdayInfo.arrivalLocal)
+        assertEquals("15:30", weekdayInfo.closeTimeLocal)
+        assertEquals(60, weekdayInfo.minutesUntilClose)
+
+        val satEpochMs = ZonedDateTime.of(2026, 12, 26, 15, 15, 0, 0, laZone).toInstant().toEpochMilli()
+        val weekendInfo = NavClock.computeClosingInfo(graph.manifest, remainingDurationSec = 900.0, nowEpochMs = satEpochMs)
+        assertEquals("15:30", weekendInfo.arrivalLocal)
+        assertEquals("16:00", weekendInfo.closeTimeLocal)
+        assertEquals(30, weekendInfo.minutesUntilClose)
+
+        val sunEpochMs = ZonedDateTime.of(2026, 12, 27, 15, 50, 0, 0, laZone).toInstant().toEpochMilli()
+        val afterCloseInfo = NavClock.computeClosingInfo(graph.manifest, remainingDurationSec = 1200.0, nowEpochMs = sunEpochMs)
+        assertEquals("16:10", afterCloseInfo.arrivalLocal)
+        assertEquals("16:00", afterCloseInfo.closeTimeLocal)
+        assertEquals(-10, afterCloseInfo.minutesUntilClose)
+    }
 }

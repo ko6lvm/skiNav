@@ -1,4 +1,4 @@
-# skiNav (`org.ko6lvm.skinav`)
+# skiNav (`org.ko6lvm.skinav`) — `v0.3.0` (`versionCode 7`)
 
 Offline-first, ski-aware turn-by-turn navigation for **Bear Valley Mountain Resort** (California), built to run **in tandem with Slopes** (zero vertical/speed/distance recording — lightweight `"Navigated Run: Point A → Point B"` cards only, active-nav-only foreground service).
 
@@ -11,31 +11,46 @@ Bear Valley is an **upside-down (mid-mountain base)** ski resort: the Day Lodge 
 skiNav/
 ├── pack-builder/   # Python 3 compiler: OSM + AWS Terrarium z14 DEM + USGS EPQS + overrides -> Resort Pack
 ├── status-worker/  # Cloudflare Worker proxy + 15-min cache for Icecoast REST API live lift/trail/grooming status
-└── android/        # Gradle multi-module (Kotlin 2.4.21, JVM 17)
-    ├── core/       # Pure-JVM: ResortPackLoader, StatusMerger, SkiRouter, NavigationEngine, MapIssueStore, RouteSimulator
-    └── app/        # Jetpack Compose + unified offline MapLibre GL JS 5.24.2 (WebGL2) WebView
-tools/
-└── render_map_snapshots.mjs # Headless Chromium (SwiftShader) offline visual regression check
+├── android/        # Gradle multi-module (Kotlin 2.4.21, JVM 17)
+│   ├── core/       # Pure-JVM: ResortPackLoader, StatusMerger, SkiRouter, NavigationEngine, NavClock, MapIssueStore, RouteSimulator
+│   └── app/        # Thin native Kotlin WebView shell (MainActivity, SkiNavBridge, AppController, NavigationForegroundService)
+│                   # + offline WebView UI (MapLibre GL JS 5.24.2 + icons/search/ui/ui.css/mock_bridge) — zero Compose UI
+└── tools/
+    ├── dev_preview.mjs          # Zero-dep local dev preview server (?mock=1)
+    ├── test_search.mjs          # node:test suite for offline Bear Valley catalog & search
+    └── render_map_snapshots.mjs # Headless Chromium (SwiftShader) 12-snapshot offline visual regression check
 ```
 
+There is no Electron desktop shell at this stage; Android renders the entire Google Maps-inspired Pure + Iris UI inside the single persistent offline `WebView` with a thin native Kotlin shell handling edge-to-edge system bars, `--android-inset-*` CSS injection, `OnBackPressedCallback`, API-30-guarded haptics, GPS/TTS/foreground-service lifecycle, and origin-checked `SkiNavBridge` messaging.
+
 ## Key Features
+- **Icons & Notifications**: Solid white-on-black (`#FFFFFF` on `#0B0B0C`) adaptive launcher icon with matching Material You `<monochrome>` `evenOdd` silhouette, plus a crisp `24dp` `ic_stat_skinav` notification icon tinted `#6D4EB3` for active navigation.
+- **5-State Offline WebView UI (Pure + Iris, Day & Dusk)**:
+  - **Explore**: Floating top Search pill + live lift status chip (`open/total`), `4` non-scrolling category chips (`Lifts`, `Parks`, `Lodge`, `Patrol/WC`), right-edge `Layers / Compass / 3D / Locate` rail, and bottom **`Back to Lodge`** + Iris **`Directions`** capsules.
+  - **Search**: Instant offline filtering across **`116` Bear Valley items** (`97` trails, `9` lifts, `3` parks, `7` POIs) with Damerau-Levenshtein typo tolerance (`"grizly"` → `Grizzly` / `Grizzly Ridge`, `"bronko"` → `Bronco`, `"kodak"` → `Kodiak Park`), resort aliases (`"wc"`/`"bathroom"`, `"lodge"`, `"summit"`, `"park"`), Recents & Quick Picks, explicit `"Routes to …"` targets, closed/groomed badges, and inline **`Above filter`** tagging instead of hiding harder runs.
+  - **Place Sheet**: Non-modal GPU `translate3d` draggable 2-detent (`peek` / `half`) card with selection pin focused above it, status/grooming/`Above filter` notices, **`Directions`** (+ direct **`Start`** only when fresh in-resort GPS is available), **`Mark Closed / Open`**, and **`Flag`**.
+  - **Directions / Route Preview**: Compact `From / To` card (tappable start picker, no Swap button), collapsible **`Options`** (`maxDifficulty`, Avoid `Moguls`/`Glades`/`Bowls`, `Village Side`, `Priority`, `Lift queues`), auto-fit red lift + Iris ski route with settled CSS-px padding, non-blocking closing-time warnings, and expandable tappable **Steps**.
+  - **Active Turn-by-Turn Navigation**: High-contrast top maneuver card, floating **`Recenter`** pill when panning pauses follow mode, bottom live **remaining ETA + distance + `Arrive HH:mm · lifts close HH:mm`** bar (`NavClock.computeClosingInfo`), **`Mark closed`** (8 s **Undo**), **`Steps`** drawer (`Reroute` & `Voice` toggles), and **`End`** (8 s **Resume**).
+  - **Layers & Resort Tools**: Tabbed overlay covering `Map` (`Auto | Day | Dusk`, `3D Terrain`, `Village Side`, `Lift queues`, `Voice cues`, Status Worker sync), `Closures` (manual overrides + `Clear Manual`), `History` (navigated runs), and `Flag` (field issue pins + RFC 7946 GeoJSON export).
 - **Offline Resort Pack & Vector Alpine Cartography** bundled in APK assets (`android/app/src/main/assets/`):
   - `9` active lifts (plus `83` real OSM pylons and `15` stations), `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub`, `Kodiak`, `Rodeo` orange zone corridors with fixed non-crossing labels), `7` POIs, `100 ft` / `500 ft` imperial contours generated from smoothed `z13–z14` Terrarium DEM, vectorized **USGS NAIP-NDVI conifer forest canopy** (`+4 km` padding) + **granite cliffs** + carved **snow piste clearings** + OSM alpine resort boundary (`relation/16792393`), buildings, parking lots, roads, water, and landmarks.
   - Quantized `z12–z13` Terrarium DEM pyramid (`26` tiles, `B & 0xF0`, horizon-padded `+5 km`) driving GPU `setTerrain` and GPU `hillshade` — zero pixelated raster-baked trails and zero checkerboard quilting.
-- **Unified Offline 2D/3D Engine + Dual Alpine Themes**:
-  - Single persistent Android `WebView` running vendored **`maplibre-gl@5.24.2`** (`WebViewAssetLoader`, fail-closed `shouldInterceptRequest` + `ServiceWorkerControllerCompat` + `shouldOverrideUrlLoading` + CSP `'self'`, `allowFileAccess = false`, local Noto Sans PBF glyphs & 2× sprites). Toggling **`2D`/`3D`** smoothly transitions `pitch` (`0° ↔ 46°`) on the exact same camera.
-  - Supports **Auto | Day | Dusk** (`Alpine Day` daylight snow + `Alpine Dusk` low-glare dark mode with `#0B0B0C` black diamonds in silver halo) matching the AgyRemote Pure + Iris UI chrome.
-  - Route previews auto-zoom with CSS-px sheet-aware padding and Start/End markers, highlighting **lifts taken in the route in red (`#DC2626`/`#EF4444`)** and ski/walk legs in **Iris (`#6D4EB3`/`#A78BFA`)**. Active navigation automatically follows GPS (pausing `8 s` on manual pan).
-  - On-mountain UX: **tap-to-inspect** compact card (`Route here` / `Mark closed`), **bottom dock** `Where to? | Lifts (open/total) | Runs (N)`, right-edge **Compass / 3D / Fit·Loc** rail, and `Flag issue` inside quick controls.
+  - Unified offline `maplibre-gl@5.24.2` engine (`WebViewAssetLoader`, fail-closed `shouldInterceptRequest` + `ServiceWorkerControllerCompat` + `shouldOverrideUrlLoading` + CSP `'self'`, `allowFileAccess = false`, local Noto Sans PBF glyphs & 2× sprites) with smooth `2D ↔ 3D` pitch transitions (`0° ↔ 46°`) and persistent `selection-src` / `selection-halo` / `selection-pin` across theme reloads.
 - **Bear Valley-specific topology fixes** in [overrides.json](pack-builder/resorts/bear-valley/overrides.json):
   - Excludes abandoned OSM `Cub` (`way 258027230`); reverses inverted `Lil' Cub` carpet (`way 1565059116`).
   - Explicit `Grizzly` unload → `Lodge Run` transfer so skiers aren't routed endlessly back into Grizzly Bowl.
   - Official difficulty corrections (`Bronco`, `Lower Snow Valley`, `East Ridge` → `black`) + OSM→Icecoast spelling aliases.
   - Geometric crossing splitting (e.g., `Pipeline × Oopla`) and upside-down Day Lodge drop-in connectors.
-- **Ski-aware routing**: Hard difficulty ceiling (`Green` / `Blue` / `Black` / `All`), avoid bowls/glades/moguls, priority selector (`Fastest` / `Fewest Lifts` / `Easiest`), crowd-level queue toggle (`Quiet 0m` / `Moderate 5m` / `Busy 10m`), **non-blocking closing-time warnings** (`15:30` weekday / `16:00` weekend, `15`-min buffer), and 1-tap **"Back to Lodge"**.
-- **Glanceable on-mountain navigation**: Wide-corridor matching (`45 m`), smart chairlift-ride detection (lowers GPS polling during lift rides), silent auto-reroute after `5 s` off-trail, minimal optional Bluetooth TTS toggle (muted by default), and active-nav-only foreground service.
 - **Live closures + offline resilience**: Manual 1-tap Open/Closed toggles persist for the day (auto-reset next morning). Optional Cloudflare Worker syncs **Icecoast** (`api.icecoast.us/api/v1`) every `15 min` (`$0` free tier, `1,000 req/mo`); remote closures expire automatically after `12 h` or on a new calendar day.
-- **Field feedback**: Local **"Flag Map Issue"** pins exported as RFC 7946 GeoJSON via Android Share sheet.
+
+## Local Dev Preview
+
+Preview the full Bear Valley UI and offline MapLibre map in a desktop/mobile browser using the zero-dependency mock bridge (`?mock=1`, inert inside the real Android shell):
+
+```bash
+node tools/dev_preview.mjs
+# Opens at http://127.0.0.1:4173/assets/map/index.html?mock=1 (override with PORT=...)
+```
 
 ## Rebuild Resort Pack
 
@@ -56,11 +71,11 @@ npx wrangler secret put ICECOAST_API_KEY
 npx wrangler deploy
 ```
 
-The default Status Worker URL is **`https://skinav-api.ko6lvm.org`** (editable in `skiNav` → status chip → **Status Worker URL**).
+The default Status Worker URL is **`https://skinav-api.ko6lvm.org`** (editable in `skiNav` → status chip / **Layers → Map → Status Sync**).
 
 ## Firebase App Distribution & Signed Releases (GitHub Actions)
 
-[ci.yml](.github/workflows/ci.yml) mirrors the `agyremote` Android pipeline (using `applicationId = "org.ko6lvm.skinav"` for both debug and release builds). Configure these repository secrets/vars in `ko6lvm/skiNav` → **Settings → Secrets and variables → Actions**:
+[ci.yml](.github/workflows/ci.yml) builds and tests the pack, worker, WebView search/CSS checks, `:core` pure-JVM suite, 12 headless Chromium golden snapshots (`skinav-map-snapshots`), and Android Debug/Release builds (`applicationId = "org.ko6lvm.skinav"`). Configure these repository secrets/vars in `ko6lvm/skiNav` → **Settings → Secrets and variables → Actions**:
 
 - **Firebase App Distribution** (skips cleanly until set):
   - Secret `FIREBASE_APP_ID` — Firebase Android app ID (`1:...:android:...`) registered for `org.ko6lvm.skinav`
@@ -69,17 +84,22 @@ The default Status Worker URL is **`https://skinav-api.ko6lvm.org`** (editable i
 - **Optional Signed Release Keystore** (falls back to debug APK if omitted):
   - Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
 
-## Local Verification
+## Local Verification & Test Counts
 
 ```bash
-# 1. Pack builder
+# 1. Pack builder (verified: 11/11 tests)
 cd pack-builder && python3 -m unittest discover -s tests -v
 
-# 2. Cloudflare Worker
+# 2. Cloudflare Worker (4 test cases in status-worker/test/normalize.test.js)
 cd status-worker && npm run check && npm test
 
-# 3. Android pure-JVM :core (loads real Bear Valley pack)
+# 3. WebView JS syntax, offline search tests (8 cases), and CSS restraint check
+for f in android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
+node --test tools/test_search.mjs
+! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css
+
+# 4. Android pure-JVM :core (5 suites / 17 @Test cases; runs in CI)
 cd android && ./gradlew -PenableAndroid=false :core:test --no-daemon --max-workers=2 --console=plain
 ```
 
-Full Android APK builds and headless Chromium visual checks (6 golden PNGs uploaded as `skinav-map-snapshots`) run in [ci.yml](.github/workflows/ci.yml) (Java 21 + Android SDK API 36 + Playwright SwiftShader).
+Full Android APK builds and headless Chromium visual checks (`12` golden PNGs — `6` pure map + `6` full UI — uploaded as `skinav-map-snapshots`) run in [ci.yml](.github/workflows/ci.yml) (Java 21 + Android SDK API 36 + Playwright SwiftShader).

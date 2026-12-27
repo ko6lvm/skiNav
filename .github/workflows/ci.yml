@@ -33,6 +33,11 @@ jobs:
         run: |
           npm run check
           npm test
+      - name: Check WebView UI assets, search unit tests & CSS bans
+        run: |
+          for f in android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
+          node --test tools/test_search.mjs
+          ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css
 
   android-core:
     name: Android Core Pure-JVM Tests
@@ -62,7 +67,7 @@ jobs:
           npm --prefix /tmp/pw install --no-save playwright@1.66.1
           /tmp/pw/node_modules/.bin/playwright install chromium
           /tmp/pw/node_modules/.bin/playwright install-deps chromium
-      - name: Render 6 golden map snapshots (offline check)
+      - name: Render 12 golden map & UI snapshots (offline check)
         env:
           NODE_PATH: /tmp/pw/node_modules
         run: node tools/render_map_snapshots.mjs

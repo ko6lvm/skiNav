@@ -27,6 +27,25 @@ import org.ko6lvm.skinav.data.StatusApiClient
 import org.ko6lvm.skinav.nav.NavigationForegroundService
 import org.ko6lvm.skinav.nav.VoiceAnnouncer
 import java.util.UUID
+import kotlin.math.roundToInt
+
+enum class CompassMode {
+    RESORT_UP,
+    NORTH_UP,
+    HEADING_UP,
+}
+
+enum class UndoKind {
+    STOP_NAV,
+    MARK_CLOSED,
+}
+
+data class UndoAction(
+    val kind: UndoKind,
+    val label: String,
+    val cta: String,
+    val expiresAtMs: Long,
+)
 
 data class InspectedFeature(
     val kind: String,
@@ -35,11 +54,15 @@ data class InspectedFeature(
     val subtitle: String,
     val routeNodeId: String,
     val routeLabel: String,
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
     val statusKey: String? = null,
     val isLift: Boolean = false,
     val isOpen: Boolean = true,
+    val isGroomed: Boolean = false,
     val difficulty: Difficulty? = null,
     val badgeLabel: String? = null,
+    val exceedsDifficultyFilter: Boolean = false,
 )
 
 data class SkiNavUiState(
@@ -50,7 +73,7 @@ data class SkiNavUiState(
     val isRefreshingStatus: Boolean = false,
     val statusMessage: String? = null,
     val voiceEnabled: Boolean = false,
-    val headingUp: Boolean = false,
+    val compassMode: CompassMode = CompassMode.RESORT_UP,
     val is3dView: Boolean = true,
     val mapThemeMode: MapThemeMode = MapThemeMode.AUTO,
     val inspectedFeature: InspectedFeature? = null,
@@ -58,10 +81,31 @@ data class SkiNavUiState(
     val previewRoute: SkiRoute? = null,
     val activeNav: NavUpdate? = null,
     val lastGpsFix: GpsFix? = null,
+    val recentDestinations: List<Pair<String, String>> = emptyList(),
     val runs: List<NavigatedRunRecord> = emptyList(),
     val issueFlags: List<MapIssueFlag> = emptyList(),
+    val undoAction: UndoAction? = null,
     val snackbarMessage: String? = null,
 )
+
+private sealed interface PendingUndo {
+    val expiresAtMs: Long
+
+    data class StopNav(
+        val route: SkiRoute,
+        val wasSimulating: Boolean,
+        override val expiresAtMs: Long,
+    ) : PendingUndo
+
+    data class MarkClosed(
+        val isLift: Boolean,
+        val statusKey: String,
+        val previousOverride: ManualOverride?,
+        val prevRoute: SkiRoute,
+        val wasSimulating: Boolean,
+        override val expiresAtMs: Long,
+    ) : PendingUndo
+}
 
 class AppController(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -77,6 +121,8 @@ class AppController(private val appContext: Context) {
     private var manualLifts: MutableMap<String, ManualOverride> = store.loadManualOverrides("lifts").toMutableMap()
     private var manualTrails: MutableMap<String, ManualOverride> = store.loadManualOverrides("trails").toMutableMap()
     private var simJob: Job? = null
+    private var undoClearJob: Job? = null
+    private var pendingUndo: PendingUndo? = null
     private var isSimulating: Boolean = false
 
     private val _state = MutableStateFlow(
@@ -88,6 +134,7 @@ class AppController(private val appContext: Context) {
             voiceEnabled = store.loadVoiceEnabled(),
             is3dView = store.loadIs3dView(),
             mapThemeMode = store.loadMapThemeMode(),
+            recentDestinations = store.loadRecentDestinations(),
             runs = store.loadNavigatedRuns(),
             issueFlags = store.loadIssueFlags(),
         )
@@ -110,9 +157,45 @@ class AppController(private val appContext: Context) {
     fun updatePreferences(transform: (RoutePreferences) -> RoutePreferences) {
         val next = transform(_state.value.prefs)
         store.savePreferences(next)
-        _state.update { it.copy(prefs = next) }
+        _state.update { s ->
+            val updatedInspect = s.inspectedFeature?.let { f ->
+                f.copy(exceedsDifficultyFilter = f.difficulty != null && f.difficulty.rank > next.maxDifficulty.rank)
+            }
+            s.copy(prefs = next, inspectedFeature = updatedInspect)
+        }
         _state.value.previewRoute?.let { prev ->
             previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+        }
+    }
+
+    fun updatePreferencesFromPatch(
+        maxDifficultyWire: String? = null,
+        avoidMoguls: Boolean? = null,
+        avoidGlades: Boolean? = null,
+        avoidBowls: Boolean? = null,
+        allowVillageSide: Boolean? = null,
+        priorityName: String? = null,
+        crowdLevelName: String? = null,
+    ) {
+        val parsedDiff = maxDifficultyWire?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { wire ->
+            Difficulty.entries.firstOrNull { it.wire == wire }
+        }
+        val parsedPriority = priorityName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            RoutePriority.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+        val parsedCrowd = crowdLevelName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            CrowdLevel.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+        updatePreferences { current ->
+            current.copy(
+                maxDifficulty = parsedDiff ?: current.maxDifficulty,
+                avoidMoguls = avoidMoguls ?: current.avoidMoguls,
+                avoidGlades = avoidGlades ?: current.avoidGlades,
+                avoidBowls = avoidBowls ?: current.avoidBowls,
+                allowVillageSide = allowVillageSide ?: current.allowVillageSide,
+                priority = parsedPriority ?: current.priority,
+                crowdLevel = parsedCrowd ?: current.crowdLevel,
+            )
         }
     }
 
@@ -129,8 +212,15 @@ class AppController(private val appContext: Context) {
         _state.update { it.copy(voiceEnabled = next, snackbarMessage = if (next) "Voice cues on" else "Voice cues muted") }
     }
 
-    fun toggleHeadingUp() {
-        _state.update { it.copy(headingUp = !it.headingUp) }
+    fun cycleCompassMode() {
+        _state.update { s ->
+            val next = when (s.compassMode) {
+                CompassMode.RESORT_UP -> CompassMode.NORTH_UP
+                CompassMode.NORTH_UP -> CompassMode.HEADING_UP
+                CompassMode.HEADING_UP -> CompassMode.RESORT_UP
+            }
+            s.copy(compassMode = next)
+        }
     }
 
     fun toggle3dView() {
@@ -144,72 +234,107 @@ class AppController(private val appContext: Context) {
         _state.update { it.copy(mapThemeMode = mode) }
     }
 
-    fun inspectFeature(kind: String, id: String) {
-        val st = _state.value.status
-        val inspected = when (kind) {
-            "poi" -> graph.pois[id]?.let { poi ->
-                InspectedFeature(
-                    kind = "poi",
-                    id = poi.id,
-                    title = poi.name,
-                    subtitle = poi.description,
-                    routeNodeId = poi.nodeId,
-                    routeLabel = poi.name,
-                    badgeLabel = poi.category.label,
-                )
-            }
-            "park" -> graph.terrainParks[id]?.let { park ->
-                InspectedFeature(
-                    kind = "park",
-                    id = park.id,
-                    title = park.name,
-                    subtitle = park.description,
-                    routeNodeId = park.accessNodeId,
-                    routeLabel = park.name,
-                    difficulty = park.difficulty,
-                    badgeLabel = "Park",
-                )
-            }
-            "lift" -> graph.lifts[id]?.let { lift ->
-                val open = st.isLiftOpen(lift.statusKey)
-                InspectedFeature(
-                    kind = "lift",
-                    id = lift.id,
-                    title = lift.name,
-                    subtitle = "${lift.type.label} · ${kotlin.math.round(lift.verticalM * 3.28084).toInt()} ft vert · ${if (open) "Open" else "Closed"}",
-                    routeNodeId = lift.baseNodeId,
-                    routeLabel = "${lift.name} Base",
-                    statusKey = lift.statusKey,
-                    isLift = true,
-                    isOpen = open,
-                    badgeLabel = "Lift",
-                )
-            }
-            else -> graph.trails[id]?.let { trail ->
-                val open = st.isTrailOpen(trail.statusKey)
-                val groomed = trail.statusKey in st.groomedTrails
-                val meta = buildList {
-                    add(trail.difficulty.label)
-                    add(if (open) "Open" else "Closed")
-                    if (groomed) add("Groomed")
-                    if (trail.isVillageSide) add("Village Side")
-                    add("${kotlin.math.round(trail.lengthM).toInt()} m")
-                }.joinToString(" · ")
-                InspectedFeature(
-                    kind = "trail",
-                    id = trail.id,
-                    title = trail.name,
-                    subtitle = meta,
-                    routeNodeId = trail.topNodeId,
-                    routeLabel = "Top of ${trail.name}",
-                    statusKey = trail.statusKey,
-                    isLift = false,
-                    isOpen = open,
-                    difficulty = trail.difficulty,
-                )
-            }
+    fun hasFreshInResortGps(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val fix = _state.value.lastGpsFix ?: return false
+        return (nowMs - fix.timestampMs) in 0..120_000L &&
+            graph.manifest.bbox.contains(fix.lat, fix.lon, padDeg = 0.015)
+    }
+
+    private fun buildInspectedFeature(
+        kind: String,
+        id: String,
+        st: MergedStatus,
+        prefs: RoutePreferences,
+    ): InspectedFeature? = when (kind) {
+        "poi" -> graph.pois[id]?.let { poi ->
+            InspectedFeature(
+                kind = "poi",
+                id = poi.id,
+                title = poi.name,
+                subtitle = poi.description,
+                routeNodeId = poi.nodeId,
+                routeLabel = poi.name,
+                lat = poi.lat,
+                lon = poi.lon,
+                badgeLabel = poi.category.label,
+            )
         }
+        "park" -> graph.terrainParks[id]?.let { park ->
+            InspectedFeature(
+                kind = "park",
+                id = park.id,
+                title = park.name,
+                subtitle = park.description,
+                routeNodeId = park.accessNodeId,
+                routeLabel = park.name,
+                lat = park.lat,
+                lon = park.lon,
+                difficulty = park.difficulty,
+                badgeLabel = "Park",
+                exceedsDifficultyFilter = park.difficulty.rank > prefs.maxDifficulty.rank,
+            )
+        }
+        "lift" -> graph.lifts[id]?.let { lift ->
+            val open = st.isLiftOpen(lift.statusKey)
+            val baseNode = graph.nodes[lift.baseNodeId]
+            InspectedFeature(
+                kind = "lift",
+                id = lift.id,
+                title = lift.name,
+                subtitle = "${lift.type.label} · ${(lift.verticalM * 3.28084).roundToInt()} ft vert · ${if (open) "Open" else "Closed"}",
+                routeNodeId = lift.baseNodeId,
+                routeLabel = "${lift.name} Base",
+                lat = baseNode?.lat ?: 0.0,
+                lon = baseNode?.lon ?: 0.0,
+                statusKey = lift.statusKey,
+                isLift = true,
+                isOpen = open,
+                badgeLabel = "Lift",
+            )
+        }
+        else -> graph.trails[id]?.let { trail ->
+            val open = st.isTrailOpen(trail.statusKey)
+            val groomed = trail.statusKey in st.groomedTrails
+            val topNode = graph.nodes[trail.topNodeId]
+            val meta = buildList {
+                add(trail.difficulty.label)
+                add(if (open) "Open" else "Closed")
+                if (groomed) add("Groomed")
+                if (trail.isVillageSide) add("Village Side")
+                add("${trail.lengthM.roundToInt()} m")
+            }.joinToString(" · ")
+            InspectedFeature(
+                kind = "trail",
+                id = trail.id,
+                title = trail.name,
+                subtitle = meta,
+                routeNodeId = trail.topNodeId,
+                routeLabel = "Top of ${trail.name}",
+                lat = topNode?.lat ?: 0.0,
+                lon = topNode?.lon ?: 0.0,
+                statusKey = trail.statusKey,
+                isLift = false,
+                isOpen = open,
+                isGroomed = groomed,
+                difficulty = trail.difficulty,
+                exceedsDifficultyFilter = trail.difficulty.rank > prefs.maxDifficulty.rank,
+            )
+        }
+    }
+
+    fun inspectFeature(kind: String, id: String) {
+        val current = _state.value
+        val inspected = buildInspectedFeature(kind, id, current.status, current.prefs)
         _state.update { it.copy(inspectedFeature = inspected) }
+    }
+
+    fun selectCatalogItem(kind: String, id: String) {
+        val current = _state.value
+        val inspected = buildInspectedFeature(kind, id, current.status, current.prefs) ?: return
+        val nextRecents = (listOf(kind to id) + current.recentDestinations.filterNot { it.first == kind && it.second == id })
+            .take(MAX_RECENTS)
+        store.saveRecentDestinations(nextRecents)
+        _state.update { it.copy(recentDestinations = nextRecents, inspectedFeature = inspected) }
     }
 
     fun dismissInspect() {
@@ -274,6 +399,31 @@ class AppController(private val appContext: Context) {
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    fun startNavigationTo(destNodeId: String, destLabel: String, simulate: Boolean = false): Boolean {
+        val st = _state.value
+        val startId = st.customStartNodeId ?: SkiRouter.resolveDefaultStart(
+            graph = graph,
+            gpsPoint = st.lastGpsFix?.point,
+            activeLiftId = st.activeNav?.activeLiftId,
+        )
+        val merged = mergeNow()
+        val route = SkiRouter.findRoute(
+            graph = graph,
+            startNodeId = startId,
+            destinationNodeId = destNodeId,
+            prefs = st.prefs,
+            status = merged,
+            nowEpochMs = System.currentTimeMillis(),
+            destinationLabelOverride = destLabel,
+        )
+        if (route == null) {
+            _state.update { it.copy(status = merged, snackbarMessage = "No open route matches current filters") }
+            return false
+        }
+        _state.update { it.copy(status = merged) }
+        return startNavigation(route, simulate)
+    }
+
     fun startNavigation(route: SkiRoute, simulate: Boolean = false): Boolean {
         if (!simulate && !hasLocationPermission()) {
             _state.update { it.copy(snackbarMessage = "Grant location permission to start navigation") }
@@ -289,6 +439,7 @@ class AppController(private val appContext: Context) {
             currentStep = firstStep ?: NavStep(0, NavAction.DEPART, "Start", "", emptyList(), 0.0, 0.0, null, null, route.polyline.firstOrNull() ?: LatLon(38.49259, -120.04425)),
             nextStep = route.steps.getOrNull(1),
             distanceToNextStepM = firstStep?.distanceM ?: 0.0,
+            remainingDistanceM = route.totalDistanceM,
             remainingDurationSec = route.totalDurationSec,
             activeLiftId = null,
             liftEtaSec = null,
@@ -311,13 +462,29 @@ class AppController(private val appContext: Context) {
     }
 
     fun stopNavigation() {
+        val prevNav = _state.value.activeNav
         val wasSimulating = isSimulating
         stopSimulation()
         engine.stop()
         if (!wasSimulating) {
             NavigationForegroundService.stop(appContext)
         }
-        _state.update { it.copy(activeNav = null) }
+        if (prevNav != null) {
+            val expiresAt = System.currentTimeMillis() + UNDO_TTL_MS
+            val undo = UndoAction(UndoKind.STOP_NAV, "Navigation ended", "Resume", expiresAt)
+            scheduleUndo(PendingUndo.StopNav(prevNav.route, wasSimulating, expiresAt), undo)
+            _state.update { it.copy(activeNav = null, undoAction = undo) }
+        } else {
+            _state.update { it.copy(activeNav = null) }
+        }
+    }
+
+    fun undoStopNavigation() {
+        val pending = pendingUndo as? PendingUndo.StopNav ?: return
+        val now = System.currentTimeMillis()
+        consumeUndo()
+        if (now > pending.expiresAtMs) return
+        startNavigation(pending.route, simulate = pending.wasSimulating && BuildConfig.DEBUG)
     }
 
     fun forceReroute() {
@@ -337,13 +504,16 @@ class AppController(private val appContext: Context) {
         )
         if (next != null) {
             engine.start(next, System.currentTimeMillis())
+            val firstStep = next.steps.first()
             _state.update {
                 it.copy(
                     status = merged,
                     activeNav = nav.copy(
                         route = next,
-                        currentStep = next.steps.first(),
+                        currentStep = firstStep,
                         nextStep = next.steps.getOrNull(1),
+                        distanceToNextStepM = firstStep.distanceM,
+                        remainingDistanceM = next.totalDistanceM,
                         remainingDurationSec = next.totalDurationSec,
                         didReroute = true,
                     ),
@@ -357,19 +527,115 @@ class AppController(private val appContext: Context) {
         val nav = _state.value.activeNav ?: return
         val cur = nav.currentStep
         val now = System.currentTimeMillis()
-        if (cur.liftId != null) {
-            manualLifts[cur.liftId!!] = ManualOverride(isOpen = false, setAtEpochMs = now)
+        val wasSimulating = isSimulating
+        val prevRoute = nav.route
+
+        val undoRecord: PendingUndo.MarkClosed? = if (cur.liftId != null) {
+            val key = cur.liftId!!
+            val prevOverride = manualLifts[key]
+            manualLifts[key] = ManualOverride(isOpen = false, setAtEpochMs = now)
             store.saveManualOverrides("lifts", manualLifts)
+            PendingUndo.MarkClosed(
+                isLift = true,
+                statusKey = key,
+                previousOverride = prevOverride,
+                prevRoute = prevRoute,
+                wasSimulating = wasSimulating,
+                expiresAtMs = now + UNDO_TTL_MS,
+            )
         } else {
             val edge = cur.edgeIds.firstOrNull()?.let { graph.edgesById[it] }
             val key = edge?.statusKey ?: edge?.trailId
             if (key != null) {
+                val prevOverride = manualTrails[key]
                 manualTrails[key] = ManualOverride(isOpen = false, setAtEpochMs = now)
                 store.saveManualOverrides("trails", manualTrails)
+                PendingUndo.MarkClosed(
+                    isLift = false,
+                    statusKey = key,
+                    previousOverride = prevOverride,
+                    prevRoute = prevRoute,
+                    wasSimulating = wasSimulating,
+                    expiresAtMs = now + UNDO_TTL_MS,
+                )
+            } else {
+                null
             }
         }
-        _state.update { it.copy(status = mergeNow()) }
+
+        val merged = mergeNow()
+        if (undoRecord != null) {
+            val undo = UndoAction(UndoKind.MARK_CLOSED, "Marked closed", "Undo", undoRecord.expiresAtMs)
+            scheduleUndo(undoRecord, undo)
+            _state.update { it.copy(status = merged, undoAction = undo) }
+        } else {
+            _state.update { it.copy(status = merged) }
+        }
         forceReroute()
+    }
+
+    fun undoLastClosure() {
+        val pending = pendingUndo as? PendingUndo.MarkClosed ?: return
+        val now = System.currentTimeMillis()
+        consumeUndo()
+        if (now > pending.expiresAtMs) return
+
+        if (pending.isLift) {
+            if (pending.previousOverride != null) {
+                manualLifts[pending.statusKey] = pending.previousOverride
+            } else {
+                manualLifts.remove(pending.statusKey)
+            }
+            store.saveManualOverrides("lifts", manualLifts)
+        } else {
+            if (pending.previousOverride != null) {
+                manualTrails[pending.statusKey] = pending.previousOverride
+            } else {
+                manualTrails.remove(pending.statusKey)
+            }
+            store.saveManualOverrides("trails", manualTrails)
+        }
+
+        val merged = mergeNow()
+        _state.update { it.copy(status = merged) }
+
+        val fix = _state.value.lastGpsFix
+        val nearest = fix?.let { graph.nearestNode(it.lat, it.lon, 500.0)?.first }
+        val rerouted = if (nearest != null) {
+            SkiRouter.findRoute(
+                graph = graph,
+                startNodeId = nearest.id,
+                destinationNodeId = pending.prevRoute.destinationNodeId,
+                prefs = _state.value.prefs,
+                status = merged,
+                nowEpochMs = now,
+                startLabelOverride = "Current location",
+                destinationLabelOverride = pending.prevRoute.destinationLabel,
+            )
+        } else {
+            null
+        }
+        val targetRoute = rerouted ?: pending.prevRoute
+        startNavigation(targetRoute, simulate = pending.wasSimulating && BuildConfig.DEBUG)
+    }
+
+    fun consumeUndo() {
+        undoClearJob?.cancel()
+        undoClearJob = null
+        pendingUndo = null
+        _state.update { if (it.undoAction != null) it.copy(undoAction = null) else it }
+    }
+
+    private fun scheduleUndo(pending: PendingUndo, action: UndoAction) {
+        undoClearJob?.cancel()
+        pendingUndo = pending
+        undoClearJob = scope.launch {
+            delay(UNDO_TTL_MS)
+            if (pendingUndo === pending) {
+                pendingUndo = null
+                _state.update { if (it.undoAction == action) it.copy(undoAction = null) else it }
+            }
+        }
     }
 
     fun toggleLiftManual(statusKey: String, isOpen: Boolean) {
@@ -533,9 +799,16 @@ class AppController(private val appContext: Context) {
     }
 
     fun destroy() {
+        undoClearJob?.cancel()
+        undoClearJob = null
         stopSimulation()
         NavigationForegroundService.onLocationFix = null
         voice.shutdown()
         scope.cancel()
+    }
+
+    companion object {
+        private const val UNDO_TTL_MS = 8_000L
+        private const val MAX_RECENTS = 8
     }
 }

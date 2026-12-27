@@ -5,6 +5,11 @@
   let currentTheme = params.get('theme') === 'light' ? 'light' : 'dark';
   let is3d = params.get('is3d') !== '0';
   const snapshotMode = params.get('snapshot') === '1';
+  const uiDisabled = params.get('ui') === '0' || (snapshotMode && params.get('ui') !== '1');
+  if (uiDisabled) {
+    document.documentElement.setAttribute('data-ui', 'off');
+  }
+  document.documentElement.setAttribute('data-theme', currentTheme);
 
   const DEFAULT_CAMERA = {
     center: [-120.0492, 38.4892],
@@ -44,12 +49,12 @@
 
   window.addEventListener('error', (ev) => {
     const msg = ev && ev.message ? ev.message : String(ev);
-    postToNative({ type: 'error', message: `Script error: ${msg}` });
+    emitEvent({ type: 'error', message: `Script error: ${msg}` });
   });
   window.addEventListener('unhandledrejection', (ev) => {
     const reason = ev && ev.reason;
     const msg = reason && reason.message ? reason.message : String(reason);
-    postToNative({ type: 'error', message: `Unhandled rejection: ${msg}` });
+    emitEvent({ type: 'error', message: `Unhandled rejection: ${msg}` });
   });
 
   let map = null;
@@ -61,11 +66,14 @@
   let currentAllowVillageSide = false;
   let currentRouteGeoJson = emptyFc();
   let currentFlagsGeoJson = emptyFc();
+  let currentSelectionGeoJson = emptyFc();
   let currentGpsFix = null;
   let currentHeadingUp = false;
   let currentIsNavigating = false;
   let hasNavZoomed = false;
   let userPanPauseUntilMs = 0;
+  let followResumeTimer = null;
+  let isFollowPaused = false;
   let currentPadding = { top: 88, bottom: 88, left: 0, right: 0 };
   let lastBearingPostMs = 0;
   let themeSeq = 0;
@@ -74,6 +82,7 @@
   let lastFitRouteBounds = null;
   let lastFitRouteExtra = null;
   let lastFitRouteAtMs = 0;
+  const eventListeners = new Set();
 
   function emptyFc() {
     return { type: 'FeatureCollection', features: [] };
@@ -87,6 +96,45 @@
         // Ignore bridge errors during teardown
       }
     }
+  }
+
+  function emitEvent(msg) {
+    postToNative(msg);
+    for (const fn of Array.from(eventListeners)) {
+      try {
+        fn(msg);
+      } catch (_err) {
+        // Keep bus resilient to listener failures
+      }
+    }
+  }
+
+  function clearFollowTimer() {
+    if (followResumeTimer) {
+      clearTimeout(followResumeTimer);
+      followResumeTimer = null;
+    }
+  }
+
+  function setFollowPaused(paused, forceEmit = false) {
+    const next = Boolean(paused);
+    if (!forceEmit && next === isFollowPaused) return;
+    isFollowPaused = next;
+    emitEvent({ type: 'followChanged', paused: next });
+  }
+
+  function buildSelectionFc(lng, lat) {
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return emptyFc();
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { kind: 'selection' },
+          geometry: { type: 'Point', coordinates: [lng, lat] },
+        },
+      ],
+    };
   }
 
   function resolveAssetUrl(val) {
@@ -199,6 +247,8 @@
     applyStatusToMap();
     const routeSrc = map.getSource('route-src');
     if (routeSrc) routeSrc.setData(currentRouteGeoJson);
+    const selSrc = map.getSource('selection-src');
+    if (selSrc) selSrc.setData(currentSelectionGeoJson);
     const flagsSrc = map.getSource('flags-src');
     if (flagsSrc) flagsSrc.setData(currentFlagsGeoJson);
     const gpsSrc = map.getSource('gps-src');
@@ -210,7 +260,7 @@
     const now = performance.now();
     if (!force && now - lastBearingPostMs < 60) return;
     lastBearingPostMs = now;
-    postToNative({
+    emitEvent({
       type: 'cameraState',
       bearing: map.getBearing(),
       pitch: map.getPitch(),
@@ -245,7 +295,7 @@
       feat = hits.find((h) => h.properties && h.properties.id);
     }
     if (!feat) {
-      postToNative({ type: 'mapBlankTap' });
+      emitEvent({ type: 'mapBlankTap' });
       return;
     }
     const props = feat.properties || {};
@@ -255,7 +305,7 @@
     if (lid.startsWith('pois-')) kind = 'poi';
     else if (lid.startsWith('parks-')) kind = 'park';
     else if (lid.startsWith('lifts-')) kind = 'lift';
-    postToNative({ type: 'featureTap', kind, id: String(id) });
+    emitEvent({ type: 'featureTap', kind, id: String(id) });
   }
 
   async function init() {
@@ -302,13 +352,23 @@
       userPanPauseUntilMs = Date.now() + 8000;
       lastFitRouteBounds = null;
       lastFitRouteExtra = null;
+      clearFollowTimer();
+      if (currentIsNavigating) {
+        setFollowPaused(true, true);
+        followResumeTimer = setTimeout(() => {
+          followResumeTimer = null;
+          if (currentIsNavigating && Date.now() >= userPanPauseUntilMs) {
+            setFollowPaused(false);
+          }
+        }, 8000);
+      }
     });
 
     map.on('error', (ev) => {
       const err = ev && ev.error;
       const msg = err && err.message ? err.message : String(err || 'Unknown map error');
       if (/abort/i.test(msg)) return;
-      postToNative({ type: 'error', message: msg });
+      emitEvent({ type: 'error', message: msg });
     });
 
     map.on('style.load', () => {
@@ -322,7 +382,7 @@
         if (map) map.resize();
       });
       emitCameraState(true);
-      postToNative({ type: 'ready' });
+      emitEvent({ type: 'ready' });
     });
 
     const mapEl = document.getElementById('map');
@@ -364,8 +424,16 @@
     isReady() {
       return ready;
     },
+    onEvent(fn) {
+      if (typeof fn !== 'function') return () => {};
+      eventListeners.add(fn);
+      return () => {
+        eventListeners.delete(fn);
+      };
+    },
     async setTheme(theme) {
       const next = theme === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
       if (next === currentTheme && map) return;
       currentTheme = next;
       const seq = ++themeSeq;
@@ -495,6 +563,9 @@
       const nextNav = Boolean(isNavigating);
       if (currentIsNavigating && !nextNav) {
         hasNavZoomed = false;
+        clearFollowTimer();
+        userPanPauseUntilMs = 0;
+        if (isFollowPaused) setFollowPaused(false);
       }
       currentIsNavigating = nextNav;
       if (!map) return;
@@ -515,6 +586,42 @@
         map.easeTo(opts);
       }
     },
+    setSelection(lng, lat) {
+      currentSelectionGeoJson = buildSelectionFc(lng, lat);
+      if (!map) return;
+      const src = map.getSource('selection-src');
+      if (src) src.setData(currentSelectionGeoJson);
+    },
+    clearSelection() {
+      currentSelectionGeoJson = emptyFc();
+      if (!map) return;
+      const src = map.getSource('selection-src');
+      if (src) src.setData(currentSelectionGeoJson);
+    },
+    focusPoint(lng, lat, targetZoom = 15.2) {
+      if (!map || !Number.isFinite(lng) || !Number.isFinite(lat)) return;
+      const z = Number.isFinite(targetZoom) ? targetZoom : 15.2;
+      map.easeTo({
+        center: [lng, lat],
+        zoom: Math.max(map.getZoom(), z),
+        duration: snapshotMode ? 0 : 420,
+      });
+    },
+    setCompassMode(mode) {
+      const m = String(mode || 'RESORT_UP').toUpperCase();
+      if (m === 'NORTH_UP') {
+        currentHeadingUp = false;
+        if (map) map.easeTo({ bearing: 0, duration: snapshotMode ? 0 : 380 });
+      } else if (m === 'HEADING_UP') {
+        currentHeadingUp = true;
+        if (map && currentGpsFix && currentGpsFix.speedMps > 1.2) {
+          map.easeTo({ bearing: currentGpsFix.bearingDeg, duration: snapshotMode ? 0 : 380 });
+        }
+      } else {
+        currentHeadingUp = false;
+        if (map) map.easeTo({ bearing: DEFAULT_CAMERA.bearing, duration: snapshotMode ? 0 : 380 });
+      }
+    },
     setFlags(flagsGeoJson) {
       currentFlagsGeoJson = flagsGeoJson && flagsGeoJson.features ? flagsGeoJson : emptyFc();
       if (map) {
@@ -530,6 +637,9 @@
     },
     resetOverview() {
       if (!map) return;
+      clearFollowTimer();
+      userPanPauseUntilMs = 0;
+      if (isFollowPaused) setFollowPaused(false);
       map.easeTo({
         center: DEFAULT_CAMERA.center,
         bearing: DEFAULT_CAMERA.bearing,
@@ -541,6 +651,8 @@
     locateGps() {
       if (!map) return;
       userPanPauseUntilMs = 0;
+      clearFollowTimer();
+      setFollowPaused(false, true);
       if (currentGpsFix) {
         map.easeTo({
           center: [currentGpsFix.lon, currentGpsFix.lat],
@@ -588,6 +700,6 @@
 
   init().catch((err) => {
     console.error('skiNav map init failed:', err);
-    postToNative({ type: 'error', message: String(err && err.message ? err.message : err) });
+    emitEvent({ type: 'error', message: String(err && err.message ? err.message : err) });
   });
 })();

@@ -216,6 +216,7 @@ def _make_style(
             "route-src": {"type": "geojson", "data": empty_fc},
             "flags-src": {"type": "geojson", "data": empty_fc},
             "gps-src": {"type": "geojson", "data": empty_fc},
+            "selection-src": {"type": "geojson", "data": empty_fc},
         },
         "terrain": {"source": "dem", "exaggeration": 1.35},
         "layers": [
@@ -606,6 +607,27 @@ def _make_style(
                     "circle-stroke-width": 2.5,
                 },
             },
+            {
+                "id": "selection-halo",
+                "type": "circle",
+                "source": "selection-src",
+                "paint": {
+                    "circle-radius": 14,
+                    "circle-color": pal["route_ski"],
+                    "circle-opacity": 0.24,
+                },
+            },
+            {
+                "id": "selection-pin",
+                "type": "circle",
+                "source": "selection-src",
+                "paint": {
+                    "circle-radius": 7.5,
+                    "circle-color": pal["route_ski"],
+                    "circle-stroke-color": "#FFFFFF",
+                    "circle-stroke-width": 2.8,
+                },
+            },
             # Subtle alpine zone titles
             {
                 "id": "zone-labels",
@@ -873,6 +895,14 @@ def build_styles(
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
+    manifest_path = root / "android" / "app" / "src" / "main" / "assets" / "packs" / "bear-valley" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    dem_pyramid = manifest["demPyramid"]
     out = root / "android" / "app" / "src" / "main" / "assets" / "map"
-    res = build_styles(out)
+    res = build_styles(
+        out,
+        dem_bounds=dem_pyramid["tileBounds"],
+        dem_minzoom=dem_pyramid["minZoom"],
+        dem_maxzoom=dem_pyramid["maxZoom"],
+    )
     print(f"Built styles in {out}: {res}")

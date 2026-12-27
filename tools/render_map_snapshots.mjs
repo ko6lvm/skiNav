@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Render 6 headless Chromium (SwiftShader WebGL2) golden screenshots of skiNav's
- * offline MapLibre GL JS assets, enforcing zero external network requests and zero JS errors.
+ * Render 12 headless Chromium (SwiftShader WebGL2) golden screenshots of skiNav's
+ * offline MapLibre GL JS assets (6 pure map snapshots + 6 full-UI snapshots),
+ * enforcing zero external network requests and zero JS errors.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -21,6 +22,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.geojson': 'application/json; charset=utf-8',
@@ -41,7 +43,7 @@ function startServer() {
       }
       const rel = reqPath.slice('/assets/'.length);
       const full = path.resolve(assetsRoot, rel);
-      if (!full.startsWith(assetsRoot) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      if ((full !== assetsRoot && !full.startsWith(assetsRoot + path.sep)) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
         console.error('LOCAL_404:', reqPath);
         res.writeHead(404);
         res.end('Not found');
@@ -171,6 +173,82 @@ async function waitForMapReady(page) {
   await page.waitForTimeout(400);
 }
 
+async function waitForUiReady(page) {
+  await page.waitForFunction(
+    () => Boolean(
+      window.SkiNavMap &&
+      window.SkiNavMap.isReady() &&
+      window.SkiNavUI &&
+      window.SkiNavMock &&
+      typeof window.SkiNavMock.getState === 'function',
+    ),
+    { timeout: 30000 },
+  );
+  await page.evaluate(async () => {
+    await window.SkiNavMock.ready;
+    await window.SkiNavMap.waitIdle();
+  });
+  await page.waitForFunction(
+    () => Boolean(
+      document.querySelector('.sn-search-pill') &&
+      document.querySelector('.sn-chip-row') &&
+      document.querySelector('.sn-bottom-bar'),
+    ),
+    { timeout: 10000 },
+  );
+  await page.waitForTimeout(450);
+}
+
+async function assertExploreChrome(page, label, expectedTheme) {
+  const result = await page.evaluate((theme) => {
+    const isVisibleBox = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const searchPill = document.querySelector('.sn-search-pill');
+    const chipRow = document.querySelector('.sn-chip-row');
+    const chips = Array.from(document.querySelectorAll('.sn-chip-row .sn-cat-chip'));
+    const rightRail = document.querySelector('.sn-right-rail');
+    const lodgeBtn = document.querySelector('.sn-cta-secondary');
+    const dirBtn = document.querySelector('.sn-cta-primary');
+    return {
+      dataTheme: document.documentElement.getAttribute('data-theme'),
+      searchPillOk: isVisibleBox(searchPill),
+      chipCount: chips.length,
+      chipsAllVisible: chips.every(isVisibleBox),
+      chipsScrollWidth: chipRow ? chipRow.scrollWidth : -1,
+      chipsClientWidth: chipRow ? chipRow.clientWidth : -1,
+      rightRailOk: isVisibleBox(rightRail),
+      lodgeBtnOk: isVisibleBox(lodgeBtn),
+      lodgeText: lodgeBtn ? lodgeBtn.textContent.trim() : '',
+      dirBtnOk: isVisibleBox(dirBtn),
+      dirText: dirBtn ? dirBtn.textContent.trim() : '',
+    };
+  }, expectedTheme);
+
+  if (result.dataTheme !== expectedTheme) {
+    throw new Error(`${label}: expected data-theme=${expectedTheme}, got ${result.dataTheme}`);
+  }
+  if (!result.searchPillOk) throw new Error(`${label}: Search pill not visible`);
+  if (result.chipCount !== 4 || !result.chipsAllVisible) {
+    throw new Error(`${label}: expected 4 visible category chips, got ${JSON.stringify(result)}`);
+  }
+  if (result.chipsScrollWidth > result.chipsClientWidth) {
+    throw new Error(
+      `${label}: category chip row overflows horizontally (${result.chipsScrollWidth} > ${result.chipsClientWidth})`,
+    );
+  }
+  if (!result.rightRailOk) throw new Error(`${label}: right rail not visible`);
+  if (!result.lodgeBtnOk || !result.lodgeText.includes('Back to Lodge')) {
+    throw new Error(`${label}: Back to Lodge capsule invalid: ${JSON.stringify(result)}`);
+  }
+  if (!result.dirBtnOk || !result.dirText.includes('Directions')) {
+    throw new Error(`${label}: Directions capsule invalid: ${JSON.stringify(result)}`);
+  }
+}
+
 async function main() {
   const { server, origin } = await startServer();
   const sampleRoute = buildSampleRoute();
@@ -217,8 +295,8 @@ async function main() {
       }
     });
 
-    // 1. Launch 3D Dusk
-    await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1`, { waitUntil: 'domcontentloaded' });
+    // 1. Launch 3D Dusk (pure map, UI hidden)
+    await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=0`, { waitUntil: 'domcontentloaded' });
     await waitForMapReady(page);
     const info1 = await page.evaluate(() => window.SkiNavMap.getDebugInfo());
     if (!info1 || !info1.terrainActive) {
@@ -402,13 +480,164 @@ async function main() {
 
     console.log(`Boundary/drag/padding checks passed (${boundaryCheck.length + 2} assertions)`);
 
+    // 8. Full-UI Explore Day (07)
+    await page.goto(`${origin}/assets/map/index.html?theme=light&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });
+    await waitForUiReady(page);
+    await assertExploreChrome(page, '07-ui-explore-day', 'light');
+    await page.screenshot({ path: path.join(outDir, '07-ui-explore-day.png') });
+    console.log('Saved 07-ui-explore-day.png');
+
+    // 9. Full-UI Explore Dusk (08)
+    await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });
+    await waitForUiReady(page);
+    await assertExploreChrome(page, '08-ui-explore-dusk', 'dark');
+    await page.screenshot({ path: path.join(outDir, '08-ui-explore-dusk.png') });
+    console.log('Saved 08-ui-explore-dusk.png');
+
+    // 10. Full-UI Search overlay (09) — typo tolerance ("grizly") + Above filter badge
+    await page.evaluate(() => {
+      window.SkiNavBridge.postMessage(JSON.stringify({ type: 'updatePreferences', maxDifficulty: 'blue' }));
+      window.SkiNavUI.openStateForTest('search', { query: 'grizly' });
+    });
+    await page.waitForFunction(
+      () => Boolean(
+        document.querySelector('.sn-overlay[data-overlay="search"]') &&
+        document.querySelector('#sn-search-results .sn-list-row'),
+      ),
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(250);
+    const searchCheck = await page.evaluate(() => {
+      const input = document.getElementById('sn-search-input');
+      const resultsEl = document.getElementById('sn-search-results');
+      const warnBadges = Array.from(document.querySelectorAll('#sn-search-results .sn-badge.is-warn'));
+      return {
+        inputVal: input ? input.value : '',
+        text: resultsEl ? resultsEl.textContent : '',
+        warnBadgeTexts: warnBadges.map((el) => el.textContent.trim()),
+      };
+    });
+    if (searchCheck.inputVal !== 'grizly') {
+      throw new Error(`09-ui-search: expected input "grizly", got "${searchCheck.inputVal}"`);
+    }
+    if (!searchCheck.text.includes('Grizzly') || !searchCheck.text.includes('Grizzly Ridge')) {
+      throw new Error(`09-ui-search: missing expected Grizzly matches: ${searchCheck.text.slice(0, 200)}`);
+    }
+    if (!searchCheck.warnBadgeTexts.some((t) => t.includes('Above filter'))) {
+      throw new Error(`09-ui-search: expected "Above filter" badge for black trail under blue cap`);
+    }
+    await page.screenshot({ path: path.join(outDir, '09-ui-search.png') });
+    console.log('Saved 09-ui-search.png');
+
+    // 11. Full-UI Place Sheet (10) — non-modal sheet with selection pin focused above it
+    await page.evaluate(async () => {
+      window.SkiNavUI.openStateForTest('place', { kind: 'trail', id: 'grizzly-ridge' });
+      await window.SkiNavMap.waitIdle();
+    });
+    await page.waitForFunction(
+      () => Boolean(document.querySelector('.sn-sheet[data-sheet="place"]')),
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(350);
+    const placeCheck = await page.evaluate(() => {
+      const sheet = document.querySelector('.sn-sheet[data-sheet="place"]');
+      const rect = sheet ? sheet.getBoundingClientRect() : null;
+      const inspected = window.SkiNavMock.getState().inspectedFeature;
+      return {
+        width: rect ? rect.width : 0,
+        height: rect ? rect.height : 0,
+        top: rect ? rect.top : 0,
+        viewportH: window.innerHeight,
+        text: sheet ? sheet.textContent : '',
+        hasPinCoords: Boolean(inspected && Number.isFinite(inspected.lon) && Number.isFinite(inspected.lat)),
+      };
+    });
+    if (placeCheck.width <= 0 || placeCheck.height <= 0 || placeCheck.top < 180) {
+      throw new Error(`10-ui-place-sheet: invalid sheet geometry: ${JSON.stringify(placeCheck)}`);
+    }
+    if (!placeCheck.text.includes('Grizzly Ridge') || !placeCheck.hasPinCoords) {
+      throw new Error(`10-ui-place-sheet: missing Grizzly Ridge state: ${JSON.stringify(placeCheck)}`);
+    }
+    await page.screenshot({ path: path.join(outDir, '10-ui-place-sheet.png') });
+    console.log('Saved 10-ui-place-sheet.png');
+
+    // 12. Full-UI Directions Dusk (11) — From/To card + red lift / Iris ski route + peek sheet
+    await page.evaluate(async () => {
+      window.SkiNavBridge.postMessage(JSON.stringify({ type: 'updatePreferences', maxDifficulty: 'double_black' }));
+      window.SkiNavUI.openStateForTest('directions');
+      await window.SkiNavMap.waitIdle();
+    });
+    await page.waitForFunction(
+      () => Boolean(
+        document.querySelector('.sn-dir-card') &&
+        document.querySelector('.sn-sheet[data-sheet="directions"]'),
+      ),
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(450);
+    const dirCheck = await page.evaluate(() => {
+      const card = document.querySelector('.sn-dir-card');
+      const sheet = document.querySelector('.sn-sheet[data-sheet="directions"]');
+      const cr = card ? card.getBoundingClientRect() : null;
+      const sr = sheet ? sheet.getBoundingClientRect() : null;
+      const pr = window.SkiNavMock.getState().previewRoute;
+      return {
+        cardOk: Boolean(cr && cr.width > 0 && cr.height > 0),
+        sheetOk: Boolean(sr && sr.width > 0 && sr.height > 0),
+        liftCount: pr ? pr.liftCount : 0,
+        stepCount: pr && Array.isArray(pr.steps) ? pr.steps.length : 0,
+      };
+    });
+    if (!dirCheck.cardOk || !dirCheck.sheetOk || dirCheck.liftCount < 1 || dirCheck.stepCount < 2) {
+      throw new Error(`11-ui-directions-dusk: invalid directions state: ${JSON.stringify(dirCheck)}`);
+    }
+    await page.screenshot({ path: path.join(outDir, '11-ui-directions-dusk.png') });
+    console.log('Saved 11-ui-directions-dusk.png');
+
+    // 13. Full-UI Active Nav Dusk (12) — maneuver card + Recenter pill + ETA / closing-time bar
+    await page.evaluate(async () => {
+      window.SkiNavUI.openStateForTest('activeNav', { recenter: true });
+      await window.SkiNavMap.waitIdle();
+    });
+    await page.waitForFunction(
+      () => Boolean(
+        document.querySelector('.sn-maneuver-card') &&
+        document.querySelector('.sn-recenter-pill') &&
+        document.querySelector('.sn-nav-bottom'),
+      ),
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(350);
+    const navCheck = await page.evaluate(() => {
+      const isVisibleBox = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const sub = document.querySelector('.sn-nav-eta-sub');
+      return {
+        maneuverOk: isVisibleBox(document.querySelector('.sn-maneuver-card')),
+        recenterOk: isVisibleBox(document.querySelector('.sn-recenter-pill')),
+        bottomOk: isVisibleBox(document.querySelector('.sn-nav-bottom')),
+        etaSub: sub ? sub.textContent.trim() : '',
+      };
+    });
+    if (!navCheck.maneuverOk || !navCheck.recenterOk || !navCheck.bottomOk) {
+      throw new Error(`12-ui-active-nav-dusk: missing active nav chrome: ${JSON.stringify(navCheck)}`);
+    }
+    if (!navCheck.etaSub.includes('Arrive') || !navCheck.etaSub.includes('lifts close')) {
+      throw new Error(`12-ui-active-nav-dusk: missing closing-time ETA text: "${navCheck.etaSub}"`);
+    }
+    await page.screenshot({ path: path.join(outDir, '12-ui-active-nav-dusk.png') });
+    console.log('Saved 12-ui-active-nav-dusk.png');
+
     if (externalRequests.length > 0) {
       throw new Error(`Offline violation! External requests: ${externalRequests.join(', ')}`);
     }
     if (errors.length > 0) {
       throw new Error(`Console/page errors:\n${errors.join('\n')}`);
     }
-    console.log('All 6 snapshots rendered cleanly with 0 external requests and 0 errors!');
+    console.log('All 12 snapshots rendered cleanly with 0 external requests and 0 errors!');
   } finally {
     await browser.close();
     server.close();
