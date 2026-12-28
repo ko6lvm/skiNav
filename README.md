@@ -15,9 +15,11 @@ skiNav/
 │   ├── core/       # Pure-JVM: ResortPackLoader, StatusMerger, SkiRouter, NavigationEngine, NavClock, MapIssueStore, RouteSimulator
 │   └── app/        # Thin native Kotlin WebView shell (MainActivity, SkiNavBridge, AppController, NavigationForegroundService)
 │                   # + offline WebView UI (MapLibre GL JS 5.24.2 + icons/search/ui/ui.css/mock_bridge) — zero Compose UI
+├── web/            # Self-hosted Web App / PWA sharing android/app/src/main/assets/ (server.mjs, web_bridge.js, sw.js, web.css)
 └── tools/
     ├── dev_preview.mjs          # Zero-dep local dev preview server (?mock=1)
     ├── test_search.mjs          # node:test suite for offline Bear Valley catalog & search
+    ├── test_web_server.mjs      # node:test suite for web/server.mjs, SSRF guard, caching & web_bridge StatusMerger
     └── render_map_snapshots.mjs # Headless Chromium (SwiftShader) 13-snapshot offline visual & 3D no-clip check
 ```
 
@@ -43,7 +45,20 @@ There is no Electron desktop shell at this stage; Android renders the entire Goo
   - Geometric crossing splitting (e.g., `Pipeline × Oopla`) and upside-down Day Lodge drop-in connectors.
 - **Live closures + offline resilience**: Manual 1-tap Open/Closed toggles persist for the day (auto-reset next morning). Optional Cloudflare Worker syncs **Icecoast** (`api.icecoast.us/api/v1`) every `15 min` (`$0` free tier, `1,000 req/mo`); remote closures expire automatically after `12 h` or on a new calendar day.
 
-## Local Dev Preview
+## Self-Hosted Web App / PWA
+
+Run the real Bear Valley web app on a forwarded port or reverse proxy (reuses the exact Android MapLibre UI + `z8–z13` offline terrain pack, adds `localStorage` persistence, responsive desktop layout, browser Geolocation + Web Speech API cues, offline Service Worker caching, and an SSRF-protected `/api/status/:resort` proxy to the live Cloudflare status worker):
+
+```bash
+node web/server.mjs --port 4173
+# Defaults: --host 0.0.0.0 --port 4173 --status-url https://skinav-api.ko6lvm.org
+# Env vars: HOST, PORT, SKINAV_STATUS_URL
+# Append ?sim=1 to simulate turn-by-turn routes from desktop/home
+```
+
+> **Note:** Browser Geolocation and Service Worker / PWA install require **HTTPS** (e.g., Cloudflare Tunnel / reverse proxy) or **`localhost`**. Mobile browsers suspend JS/GPS when the screen locks, so the Android APK remains best for screen-off pocket navigation alongside Slopes.
+
+## Local Dev Preview (Mock Data)
 
 Preview the full Bear Valley UI and offline MapLibre map in a desktop/mobile browser using the zero-dependency mock bridge (`?mock=1`, inert inside the real Android shell):
 
@@ -93,10 +108,10 @@ cd pack-builder && python3 -m unittest discover -s tests -v
 # 2. Cloudflare Worker (4 test cases in status-worker/test/normalize.test.js)
 cd status-worker && npm run check && npm test
 
-# 3. WebView JS syntax, offline search tests (8 cases), and CSS restraint check
-for f in android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
-node --test tools/test_search.mjs
-! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css
+# 3. WebView & web PWA JS syntax, unit tests (search: 8, web server/bridge: 3), and CSS restraint check
+for f in web/*.mjs web/*.js android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
+node --test tools/test_search.mjs tools/test_web_server.mjs
+! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css web/web.css
 
 # 4. Android pure-JVM :core (5 suites / 17 @Test cases; runs in CI)
 cd android && ./gradlew -PenableAndroid=false :core:test --no-daemon --max-workers=2 --console=plain

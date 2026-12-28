@@ -1,0 +1,89 @@
+/* skiNav Web & PWA responsive overrides (loaded after /assets/map/ui.css) */
+:root {
+  --android-inset-top: env(safe-area-inset-top, 0px);
+  --android-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --android-inset-left: env(safe-area-inset-left, 0px);
+  --android-inset-right: env(safe-area-inset-right, 0px);
+  --android-ime-bottom: 0px;
+}
+
+@media (min-width: 680px) {
+  .sn-top-stack {
+    top: 16px;
+    left: 16px;
+    right: auto;
+    width: 404px;
+    max-width: calc(100vw - 32px);
+  }
+
+  .sn-bottom-bar,
+  .sn-nav-bottom {
+    left: 16px;
+    right: auto;
+    bottom: 16px;
+    width: 404px;
+    max-width: calc(100vw - 32px);
+  }
+
+  .sn-toast {
+    left: 16px;
+    right: auto;
+    bottom: 86px;
+    width: 404px;
+    max-width: calc(100vw - 32px);
+  }
+
+  .sn-toast.is-high {
+    bottom: 156px;
+  }
+
+  .sn-sheet {
+    left: 16px;
+    right: auto;
+    bottom: 16px;
+    width: 404px;
+    max-width: calc(100vw - 32px);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    box-shadow: var(--shadow-float);
+    max-height: calc(100vh - 156px);
+  }
+
+  .sn-sheet.is-half {
+    height: auto;
+    max-height: min(52vh, calc(100vh - 156px));
+  }
+
+  .sn-sheet.is-expanded {
+    height: auto;
+    max-height: min(64vh, calc(100vh - 156px));
+  }
+
+  .sn-sheet-content {
+    padding-bottom: 14px;
+  }
+
+  .sn-overlay {
+    top: 16px;
+    bottom: 16px;
+    left: 16px;
+    right: auto;
+    width: 408px;
+    max-width: calc(100vw - 32px);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    box-shadow: var(--shadow-float);
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .sn-recenter-pill {
+    left: 432px;
+    bottom: 16px;
+  }
+
+  .sn-right-rail {
+    right: 16px;
+    bottom: 20px;
+  }
+}

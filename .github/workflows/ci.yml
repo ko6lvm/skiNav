@@ -33,11 +33,11 @@ jobs:
         run: |
           npm run check
           npm test
-      - name: Check WebView UI assets, search unit tests & CSS bans
+      - name: Check WebView UI assets, web server, search unit tests & CSS bans
         run: |
-          for f in android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
-          node --test tools/test_search.mjs
-          ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css
+          for f in web/*.mjs web/*.js android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
+          node --test tools/test_search.mjs tools/test_web_server.mjs
+          ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css web/web.css
 
   android-core:
     name: Android Core Pure-JVM Tests

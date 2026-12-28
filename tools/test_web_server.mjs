@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
+import { createWebServer, validateUpstreamBaseUrl } from '../web/server.mjs';
+
+const require = createRequire(import.meta.url);
+const { mergeStatus, parseWorkerStatusJson, computeClosingInfo } = require('../web/web_bridge.js');
+
+function httpGetRaw(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks),
+      }));
+    });
+    req.on('error', reject);
+  });
+}
+
+test('validateUpstreamBaseUrl enforces HTTPS and rejects private/local hosts', () => {
+  assert.equal(validateUpstreamBaseUrl('https://skinav-api.ko6lvm.org/'), 'https://skinav-api.ko6lvm.org');
+  assert.equal(validateUpstreamBaseUrl('https://status.example.com/prefix/'), 'https://status.example.com/prefix');
+  for (const bad of [
+    '',
+    'http://skinav-api.ko6lvm.org',
+    'https://localhost',
+    'https://foo.local',
+    'https://bar.internal',
+    'https://127.0.0.1',
+    'https://10.0.0.1',
+    'https://172.16.0.5',
+    'https://192.168.1.1',
+    'https://169.254.169.254',
+    'https://[::1]',
+    'https://user:pass@example.com',
+  ]) {
+    assert.throws(() => validateUpstreamBaseUrl(bad), `expected reject for ${bad}`);
+  }
+});
+
+test('web server serves PWA shell, style aliases, gzip+ETag assets, blocks traversal, and caches status proxy', async () => {
+  let fetchCalls = 0;
+  const fakePayload = {
+    resortId: 'bear-valley',
+    source: 'icecoast',
+    fetchedAt: '2026-12-27T18:00:00Z',
+    observedAt: '2026-12-27T18:00:00Z',
+    lifts: { grizzly: { status: 'closed', reason: 'Wind' } },
+    trails: { 'cub-meadow': { status: 'open', groomed: true } },
+  };
+  const server = createWebServer({
+    statusBaseUrl: 'https://skinav-api.ko6lvm.org',
+    lookupFn: async () => [{ address: '104.21.10.20', family: 4 }],
+    fetchImpl: async (target) => {
+      fetchCalls++;
+      assert.equal(target, 'https://skinav-api.ko6lvm.org/v1/status/bear-valley');
+      return new Response(JSON.stringify(fakePayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await httpGetRaw(`${base}/`);
+    assert.equal(html.status, 200);
+    assert.match(String(html.headers['content-type']), /text\/html/);
+    const htmlText = html.body.toString('utf8');
+    assert.match(htmlText, /connect-src 'self'/);
+    assert.match(htmlText, /\/web_bridge\.js/);
+    assert.match(htmlText, /\/assets\/map\/ui\.js/);
+
+    for (const p of ['/manifest.webmanifest', '/icon.svg', '/sw.js', '/web.css', '/web_bridge.js', '/health']) {
+      const r = await httpGetRaw(`${base}${p}`);
+      assert.equal(r.status, 200, `expected 200 for ${p}`);
+      if (p === '/sw.js') assert.equal(r.headers['service-worker-allowed'], '/');
+    }
+
+    for (const s of ['/style.dark.json', '/style.light.json']) {
+      const r = await httpGetRaw(`${base}${s}`);
+      assert.equal(r.status, 200);
+      const parsed = JSON.parse(r.body.toString('utf8'));
+      assert.equal(parsed.sources.dem.minzoom, 8);
+      assert.equal(parsed.sources.dem.maxzoom, 13);
+    }
+
+    const gz = await httpGetRaw(`${base}/assets/packs/bear-valley/graph.json`, { 'Accept-Encoding': 'gzip' });
+    assert.equal(gz.status, 200);
+    assert.equal(gz.headers['content-encoding'], 'gzip');
+    assert.ok(gz.headers.etag);
+    const graphJson = JSON.parse(zlib.gunzipSync(gz.body).toString('utf8'));
+    assert.equal(graphJson.lifts.length, 9);
+
+    const notMod = await httpGetRaw(`${base}/assets/packs/bear-valley/graph.json`, { 'If-None-Match': gz.headers.etag });
+    assert.equal(notMod.status, 304);
+
+    const trav = await httpGetRaw(`${base}/assets/..%2f..%2fREADME.md`);
+    assert.equal(trav.status, 403);
+
+    const ssrf = await httpGetRaw(`${base}/api/status/bear-valley?workerUrl=${encodeURIComponent('http://127.0.0.1:9999')}`);
+    assert.equal(ssrf.status, 400);
+
+    const badResort = await httpGetRaw(`${base}/api/status/..%2f..%2fetc`);
+    assert.equal(badResort.status, 400);
+
+    const badResortChars = await httpGetRaw(`${base}/api/status/bad_id!`);
+    assert.equal(badResortChars.status, 400);
+
+    const s1 = await httpGetRaw(`${base}/api/status/bear-valley`);
+    assert.equal(s1.status, 200);
+    assert.equal(s1.headers['x-skinav-web-cache'], 'MISS');
+    const s2 = await httpGetRaw(`${base}/api/status/bear-valley`);
+    assert.equal(s2.status, 200);
+    assert.equal(s2.headers['x-skinav-web-cache'], 'HIT');
+    assert.equal(fetchCalls, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('web_bridge StatusMerger matches Kotlin freshness and same-day manual override rules', () => {
+  const tz = 'America/Los_Angeles';
+  const nowMs = Date.parse('2026-12-27T20:00:00Z'); // Sun 12:00 PST
+  const freshSnap = parseWorkerStatusJson({
+    resortId: 'bear-valley',
+    source: 'icecoast',
+    fetchedAt: '2026-12-27T19:30:00Z',
+    observedAt: '2026-12-27T19:30:00Z',
+    lifts: { grizzly: { status: 'closed', reason: 'Wind' } },
+    trails: { 'cub-meadow': { status: 'open', groomed: true } },
+  });
+
+  const m1 = mergeStatus(tz, freshSnap, {}, {}, nowMs);
+  assert.equal(m1.freshness, 'FRESH');
+  assert.equal(m1.closedLifts.has('grizzly'), true);
+  assert.equal(m1.groomedTrails.has('cub-meadow'), true);
+
+  // Same-day manual override reopens grizzly; yesterday's override is ignored
+  const m2 = mergeStatus(
+    tz,
+    freshSnap,
+    { grizzly: { isOpen: true, setAtEpochMs: Date.parse('2026-12-27T18:00:00Z') } },
+    { rodeo: { isOpen: false, setAtEpochMs: Date.parse('2026-12-26T20:00:00Z') } },
+    nowMs,
+  );
+  assert.equal(m2.closedLifts.has('grizzly'), false);
+  assert.equal(m2.activeManualLifts.has('grizzly'), true);
+  assert.equal(m2.closedTrails.has('rodeo'), false);
+
+  // >12h old snapshot becomes STALE
+  const staleSnap = parseWorkerStatusJson({
+    resortId: 'bear-valley',
+    source: 'icecoast',
+    fetchedAt: '2026-12-27T04:00:00Z',
+    observedAt: '2026-12-27T04:00:00Z',
+    lifts: { grizzly: { status: 'closed' } },
+    trails: {},
+  });
+  const m3 = mergeStatus(tz, staleSnap, {}, {}, nowMs);
+  assert.equal(m3.freshness, 'STALE');
+  assert.equal(m3.closedLifts.size, 0);
+
+  // Next calendar day snapshot becomes STALE even when <12h old (Sat 23:00 PST -> Sun 02:00 PST)
+  const prevDaySnap = parseWorkerStatusJson({
+    resortId: 'bear-valley',
+    source: 'icecoast',
+    fetchedAt: '2026-12-27T07:00:00Z',
+    observedAt: '2026-12-27T07:00:00Z',
+    lifts: { grizzly: { status: 'closed' } },
+    trails: {},
+  });
+  const m4 = mergeStatus(tz, prevDaySnap, {}, {}, Date.parse('2026-12-27T10:00:00Z'));
+  assert.equal(m4.freshness, 'STALE');
+
+  // Closing clock: Sun 12:00 PST -> weekend close 16:00
+  const sunClock = computeClosingInfo({ timezone: tz, defaultHours: { weekdayCloseLocal: '15:30', weekendCloseLocal: '16:00' } }, 600, nowMs);
+  assert.equal(sunClock.closeTimeLocal, '16:00');
+  assert.equal(sunClock.arrivalLocal, '12:10');
+  assert.equal(sunClock.minutesUntilClose, 230);
+});
