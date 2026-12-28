@@ -227,6 +227,27 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             self.assertEqual(layers_by_id["selection-pin"]["source"], "selection-src")
             self.assertEqual(layers_by_id["selection-pin"]["type"], "circle")
             self.assertIn("sky", style)
+            self.assertIn("route-alt-src", style["sources"])
+            for alt_id in ("route-alt-casing", "route-alt-ski-line", "route-alt-lift-line", "route-alt-label"):
+                self.assertIn(alt_id, layer_ids, f"Missing {alt_id} in {mode} style")
+            self.assertLess(layer_ids.index("route-alt-casing"), layer_ids.index("route-ski-casing"))
+            self.assertGreater(layer_ids.index("route-alt-label"), layer_ids.index("route-lift-chevrons"))
+            self.assertLess(layer_ids.index("route-alt-label"), ep_idx)
+
+        # High-resolution z14 terrain profiles & curated trail attributes
+        self.assertEqual(sum(1 for e in self.graph["edges"] if e["maxGradePct"] < e["avgGradePct"]), 0)
+        trail_edges = [e for e in self.graph["edges"] if e["kind"] in ("trail", "bowl_connector")]
+        self.assertTrue(all("steep30Pct" in e and "flatSkiM" in e and "flatBoardM" in e and "prof" in e for e in trail_edges))
+        trails_by_name = {t["name"]: t for t in self.graph["trails"]}
+        self.assertGreaterEqual(sum(1 for t in self.graph["trails"] if t.get("isMogul")), 9)
+        self.assertTrue(trails_by_name["Corral Ridge"].get("isCatTrack"))
+        self.assertTrue(trails_by_name["Tuck's Traverse"].get("isCatTrack"))
+        self.assertTrue(trails_by_name["Orvis Saddle"].get("isNarrow"))
+        for t in self.graph["trails"]:
+            self.assertIn("avgGradeDeg", t)
+            self.assertIn("maxGradeDeg", t)
+            self.assertIn("profile", t)
+            self.assertGreater(len(t["profile"]["dm"]), 0)
 
     def test_launcher_and_notification_icons(self) -> None:
         res_dir = ROOT.parent / "android" / "app" / "src" / "main" / "res"

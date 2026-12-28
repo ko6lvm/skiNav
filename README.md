@@ -1,4 +1,4 @@
-# skiNav (`org.ko6lvm.skinav`) — `v0.3.2` (`versionCode 9`)
+# skiNav (`org.ko6lvm.skinav`) — `v0.4.0` (`versionCode 10`)
 
 Offline-first, ski-aware turn-by-turn navigation for **Bear Valley Mountain Resort** (California), built to run **in tandem with Slopes** (zero vertical/speed/distance recording — lightweight `"Navigated Run: Point A → Point B"` cards only, active-nav-only foreground service).
 
@@ -30,8 +30,8 @@ There is no Electron desktop shell at this stage; Android renders the entire Goo
 - **5-State Offline WebView UI (Pure + Iris, Day & Dusk)**:
   - **Explore**: Floating top Search pill + live lift status chip (`open/total`), `4` non-scrolling category chips (`Lifts`, `Parks`, `Lodge`, `Patrol/WC`), right-edge `Layers / Compass / 3D / Locate` rail, and bottom **`Back to Lodge`** + Iris **`Directions`** capsules.
   - **Search**: Instant offline filtering across **`116` Bear Valley items** (`97` trails, `9` lifts, `3` parks, `7` POIs) with Damerau-Levenshtein typo tolerance (`"grizly"` → `Grizzly` / `Grizzly Ridge`, `"bronko"` → `Bronco`, `"kodak"` → `Kodiak Park`), resort aliases (`"wc"`/`"bathroom"`, `"lodge"`, `"summit"`, `"park"`), Recents & Quick Picks, explicit `"Routes to …"` targets, closed/groomed badges, and inline **`Above filter`** tagging instead of hiding harder runs.
-  - **Place Sheet**: Non-modal GPU `translate3d` draggable 2-detent (`peek` / `half`) card with selection pin focused above it, status/grooming/`Above filter` notices, **`Directions`** (+ direct **`Start`** only when fresh in-resort GPS is available), **`Mark Closed / Open`**, and **`Flag`**.
-  - **Directions / Route Preview**: Compact `From / To` card (tappable start picker, no Swap button), collapsible **`Options`** (`maxDifficulty`, Avoid `Moguls`/`Glades`/`Bowls`, `Village Side`, `Priority`, `Lift queues`), auto-fit red lift + Iris ski route with settled CSS-px padding, non-blocking closing-time warnings, and expandable tappable **Steps**.
+  - **Place Sheet**: Non-modal GPU `translate3d` draggable 2-detent (`peek` / `half`) card with selection pin focused above it, status/grooming/`Cat track`/`Narrow`/`Above filter` notices, degree-based trail/lift stats (`vert · length · avg° · max° · flat`), inline `48 px` `z14` elevation/steepness sparkline SVG across all `97` trails, **`Directions`** (+ direct **`Start`** only when fresh in-resort GPS is available), **`Mark Closed / Open`**, and **`Flag`**.
+  - **Directions / Route Preview**: Compact `From / To` card (tappable start picker, no Swap button), collapsible **`Options`** (`Skier`/`Boarder` rider mode, `maxDifficulty`, Avoid `Moguls`/`Glades`/`Bowls`, `Village Side`, `Prefer`, `Lift queues`), Google Maps-style **up to `3` distinct route alternatives** (`route-alt-*` muted Iris layers + tappable diverging labels, `>= 56 px` route rows with metric badges `Fastest`/`Easiest`/`Fewest lifts` and `via`), degree-based route stats strip + amber flat warning, expanded `64 px` inline SVG profile (lifts collapsed to `20 px` red dashed risers, solid Pure+Iris pitch bands, tap-to-focus steps), non-blocking closing-time warnings, and expandable tappable **Steps**.
   - **Active Turn-by-Turn Navigation**: High-contrast top maneuver card, floating **`Recenter`** pill when panning pauses follow mode, bottom live **remaining ETA + distance + `Arrive HH:mm · lifts close HH:mm`** bar (`NavClock.computeClosingInfo`), **`Mark closed`** (8 s **Undo**), **`Steps`** drawer (`Reroute` & `Voice` toggles), and **`End`** (8 s **Resume**).
   - **Layers & Resort Tools**: Tabbed overlay covering `Map` (`Auto | Day | Dusk`, `3D Terrain`, `Village Side`, `Lift queues`, `Voice cues`, Status Worker sync), `Closures` (manual overrides + `Clear Manual`), `History` (navigated runs), and `Flag` (field issue pins + RFC 7946 GeoJSON export).
 - **Offline Resort Pack & Vector Alpine Cartography** bundled in APK assets (`android/app/src/main/assets/`):
@@ -43,7 +43,7 @@ There is no Electron desktop shell at this stage; Android renders the entire Goo
   - Explicit `Grizzly` unload → `Lodge Run` transfer so skiers aren't routed endlessly back into Grizzly Bowl.
   - Official difficulty corrections (`Bronco`, `Lower Snow Valley`, `East Ridge` → `black`) + OSM→Icecoast spelling aliases.
   - Geometric crossing splitting (e.g., `Pipeline × Oopla`) and upside-down Day Lodge drop-in connectors.
-  - Ski-aware Dijkstra routing shared between Android `:core` (`SkiRouter.kt`), Web PWA (`web_bridge.js`), and `?mock=1` preview (`mock_bridge.js`): `+60 s` lift boarding/unloading overhead, `+300 s` pass-through penalty on magic carpets / tiny lifts (`< 15 m` vert) unless explicitly targeted, and grade-aware `walk` / `connector` speeds.
+  - Ski-aware multiplexed Dijkstra routing shared bit-for-bit between Android `:core` (`SkiRouter.kt`) and Web PWA (`web_bridge.js`) — verified against [routing_golden.json](tools/routing_golden.json) (and mirrored in `?mock=1` preview `mock_bridge.js`): `+60 s` lift boarding overhead, `+300 s` magic-carpet pass-through penalty (`< 15 m` vert unless targeted), grade-aware `walk`/`connector` speeds, momentum-aware flat avoidance (`Skier` `< 4%` / `Boarder` `< 7%` + unstrap climb penalty), `EASIEST` max-of-signals steepness + argmin(`easiestScore`) crux-consistency + `FRESH`-gated grooming bonus, curated `trailAttributes` & `mogulTrails` in [overrides.json](pack-builder/resorts/bear-valley/overrides.json), stats-only `10 m` `z14` Terrarium profiles (`steep30Pct`, `flatSkiM`/`flatBoardM`, `prof` + `97` trail sparklines), and penalty/lift-ban `<= 3` route alternatives.
 - **Live closures + offline resilience**: Manual 1-tap Open/Closed toggles persist for the day (auto-reset next morning). Optional Cloudflare Worker syncs **Icecoast** (`api.icecoast.us/api/v1`) every `15 min` (`$0` free tier, `1,000 req/mo`); remote closures expire automatically after `12 h` or on a new calendar day.
 
 ## Self-Hosted Web App / PWA
@@ -109,12 +109,12 @@ cd pack-builder && python3 -m unittest discover -s tests -v
 # 2. Cloudflare Worker (4 test cases in status-worker/test/normalize.test.js)
 cd status-worker && npm run check && npm test
 
-# 3. WebView & web PWA JS syntax, unit tests (search: 8, web server/bridge: 4), and CSS restraint check
+# 3. WebView & web PWA JS syntax, unit tests (search: 8, web server/bridge/router: 5), and CSS restraint check
 for f in web/*.mjs web/*.js android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
 node --test tools/test_search.mjs tools/test_web_server.mjs
 ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css web/web.css
 
-# 4. Android pure-JVM :core (5 suites / 18 @Test cases; runs in CI)
+# 4. Android pure-JVM :core (5 suites / 20 @Test cases; runs in CI)
 cd android && ./gradlew -PenableAndroid=false :core:test --no-daemon --max-workers=2 --console=plain
 ```
 

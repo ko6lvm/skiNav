@@ -104,6 +104,12 @@ data class GraphNode(
     val point: LatLon get() = LatLon(lat, lon)
 }
 
+data class ElevationProfile(
+    val stepM: Double,
+    val startEleM: Double,
+    val dm: List<Int>,
+)
+
 data class GraphEdge(
     val id: String,
     val from: String,
@@ -124,6 +130,17 @@ data class GraphEdge(
     val isBowl: Boolean = false,
     val isGlade: Boolean = false,
     val isMogul: Boolean = false,
+    val gradeReliable: Boolean = lengthM >= 20.0,
+    val steep30Pct: Double? = null,
+    val flatSkiM: Double? = null,
+    val flatBoardM: Double? = null,
+    val isCatTrack: Boolean = false,
+    val isNarrow: Boolean = false,
+    val skillRank: Double? = null,
+    val note: String? = null,
+    val profStepM: Double? = null,
+    val profStartEleM: Double? = null,
+    val profDm: List<Int> = emptyList(),
 )
 
 data class LiftInfo(
@@ -158,6 +175,15 @@ data class TrailInfo(
     val bottomEleM: Double,
     val lengthM: Double,
     val zone: String?,
+    val isCatTrack: Boolean = false,
+    val isNarrow: Boolean = false,
+    val skillRank: Double? = null,
+    val note: String? = null,
+    val avgGradeDeg: Double = 0.0,
+    val maxGradeDeg: Double = 0.0,
+    val flatSkiM: Double = 0.0,
+    val flatBoardM: Double = 0.0,
+    val profile: ElevationProfile? = null,
 )
 
 data class PoiInfo(

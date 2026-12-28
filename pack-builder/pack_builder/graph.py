@@ -318,6 +318,9 @@ def build_resort_pack(
     bowl_set = {norm_key(n) for n in overrides.get("bowlTrails", [])}
     glade_set = {norm_key(n) for n in overrides.get("gladeTrails", [])}
     mogul_set = {norm_key(n) for n in overrides.get("mogulTrails", [])}
+    attr_map: dict[str, dict[str, Any]] = {
+        norm_key(k): v for k, v in overrides.get("trailAttributes", {}).items() if isinstance(v, dict)
+    }
 
     # --- Prepare node table (OSM nodes + synthetic nodes for crossings/POIs/lifts) ---
     node_coords: dict[str, tuple[float, float]] = {}
@@ -374,6 +377,7 @@ def build_resort_pack(
             or OSM_DIFFICULTY_MAP.get(raw_diff, "blue")
         )
         grooming = tags.get("piste:grooming")
+        attrs = attr_map.get(nk) or attr_map.get(nk_osm) or {}
         raw_ways.append(
             {
                 "osmWayId": w["id"],
@@ -385,6 +389,10 @@ def build_resort_pack(
                 "isBowl": nk in bowl_set or nk_osm in bowl_set,
                 "isGlade": nk in glade_set or nk_osm in glade_set,
                 "isMogul": (grooming == "mogul") or (nk in mogul_set) or (nk_osm in mogul_set),
+                "isCatTrack": bool(attrs.get("isCatTrack", False)),
+                "isNarrow": bool(attrs.get("isNarrow", False)),
+                "skillRank": float(attrs["skillRank"]) if "skillRank" in attrs and attrs["skillRank"] is not None else None,
+                "note": str(attrs["note"]) if attrs.get("note") else None,
                 "grooming": grooming or "",
                 "isAreaSpine": False,
                 "nodes": gids,
@@ -421,6 +429,7 @@ def build_resort_pack(
             top_nid = ensure_osm_node(scored[0][1])
             bot_nid = ensure_osm_node(scored[-1][1])
             if top_nid != bot_nid:
+                attrs = attr_map.get(nk) or {}
                 raw_ways.append(
                     {
                         "osmWayId": area["id"],
@@ -432,6 +441,10 @@ def build_resort_pack(
                         "isBowl": True,
                         "isGlade": nk in glade_set,
                         "isMogul": nk in mogul_set,
+                        "isCatTrack": bool(attrs.get("isCatTrack", False)),
+                        "isNarrow": bool(attrs.get("isNarrow", False)),
+                        "skillRank": float(attrs["skillRank"]) if "skillRank" in attrs and attrs["skillRank"] is not None else None,
+                        "note": str(attrs["note"]) if attrs.get("note") else None,
                         "grooming": "",
                         "isAreaSpine": True,
                         "nodes": [top_nid, bot_nid],
@@ -512,6 +525,10 @@ def build_resort_pack(
         is_bowl: bool = False,
         is_glade: bool = False,
         is_mogul: bool = False,
+        is_cat_track: bool = False,
+        is_narrow: bool = False,
+        skill_rank: float | None = None,
+        note: str | None = None,
         duration_sec_override: float | None = None,
         osm_way_id: int | None = None,
     ) -> dict[str, Any]:
@@ -523,6 +540,7 @@ def build_resort_pack(
         dz_refined = node_ele[to_id] - node_ele[from_id]
         if length_m > 1.0:
             avg_grade_pct = abs(dz_refined) / length_m * 100.0
+        max_grade_pct = max(max_grade_pct, avg_grade_pct)
         edge: dict[str, Any] = {
             "id": eid,
             "from": from_id,
@@ -533,12 +551,21 @@ def build_resort_pack(
             "eleDeltaM": round(dz_refined, 1),
             "avgGradePct": round(avg_grade_pct, 1),
             "maxGradePct": round(max_grade_pct, 1),
+            "gradeReliable": bool(length_m >= 20.0),
             "coords": [[round(la, 6), round(lo, 6)] for la, lo in coords],
             "isVillageSide": is_village_side,
             "isBowl": is_bowl,
             "isGlade": is_glade,
             "isMogul": is_mogul,
         }
+        if is_cat_track:
+            edge["isCatTrack"] = True
+        if is_narrow:
+            edge["isNarrow"] = True
+        if skill_rank is not None:
+            edge["skillRank"] = round(float(skill_rank), 2)
+        if note:
+            edge["note"] = note
         if difficulty is not None:
             edge["difficulty"] = difficulty
         if trail_id is not None:
@@ -557,6 +584,7 @@ def build_resort_pack(
     # Track trail metadata & GeoJSON
     trails_agg: dict[str, dict[str, Any]] = {}
     trail_features: list[dict[str, Any]] = []
+    trail_main_coords: dict[str, tuple[float, list[tuple[float, float]]]] = {}
     osm_way_to_nodes: dict[int, list[str]] = {}
 
     for rw in raw_ways:
@@ -586,6 +614,10 @@ def build_resort_pack(
                         is_bowl=rw["isBowl"],
                         is_glade=rw["isGlade"],
                         is_mogul=rw["isMogul"],
+                        is_cat_track=rw["isCatTrack"],
+                        is_narrow=rw["isNarrow"],
+                        skill_rank=rw["skillRank"],
+                        note=rw["note"],
                         osm_way_id=rw["osmWayId"],
                     )
                     if tid not in trails_agg:
@@ -605,6 +637,14 @@ def build_resort_pack(
                             "lengthM": 0.0,
                             "zone": "Village Side" if rw["isVillageSide"] else None,
                         }
+                        if rw["isCatTrack"]:
+                            trails_agg[tid]["isCatTrack"] = True
+                        if rw["isNarrow"]:
+                            trails_agg[tid]["isNarrow"] = True
+                        if rw["skillRank"] is not None:
+                            trails_agg[tid]["skillRank"] = round(float(rw["skillRank"]), 2)
+                        if rw["note"]:
+                            trails_agg[tid]["note"] = rw["note"]
                     agg = trails_agg[tid]
                     agg["lengthM"] += e["lengthM"]
                     if node_ele[sub[0]] > agg["topEleM"]:
@@ -620,6 +660,9 @@ def build_resort_pack(
             haversine_m(full_coords[i][0], full_coords[i][1], full_coords[i + 1][0], full_coords[i + 1][1])
             for i in range(len(full_coords) - 1)
         )
+        prev_best = trail_main_coords.get(tid)
+        if prev_best is None or full_len_m > prev_best[0]:
+            trail_main_coords[tid] = (full_len_m, full_coords)
         groom_str = rw.get("grooming", "")
         label_rank = 1 if (not rw["isVillageSide"] and (groom_str == "classic" or full_len_m >= 420.0)) else 2
         trail_features.append(
@@ -1248,6 +1291,7 @@ def build_resort_pack(
     return {
         "manifest": manifest,
         "graph": graph,
+        "trailMainCoords": {k: v[1] for k, v in trail_main_coords.items()},
         "geojson": {
             "trails": {"type": "FeatureCollection", "features": trail_features},
             "lifts": {"type": "FeatureCollection", "features": lift_features},
@@ -1256,3 +1300,146 @@ def build_resort_pack(
             "parks": {"type": "FeatureCollection", "features": park_features},
         },
     }
+
+
+def _resample_polyline_m(
+    coords: list[tuple[float, float]],
+    step_m: float,
+) -> tuple[list[tuple[float, float]], list[float]]:
+    """Resample (lat, lon) polyline approximately every step_m, always keeping start and end."""
+    if len(coords) < 2:
+        return list(coords), []
+    seg_lens = [
+        haversine_m(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1])
+        for i in range(len(coords) - 1)
+    ]
+    total = sum(seg_lens)
+    if total < 1e-3:
+        return [coords[0], coords[-1]], [total]
+    steps = max(1, int(math.ceil(total / max(1.0, step_m))))
+    pts: list[tuple[float, float]] = [coords[0]]
+    dists: list[float] = []
+    seg_idx = 0
+    accum = 0.0
+    for s in range(1, steps + 1):
+        target = min(total, total * s / steps)
+        while seg_idx < len(seg_lens) - 1 and accum + seg_lens[seg_idx] < target - 1e-6:
+            accum += seg_lens[seg_idx]
+            seg_idx += 1
+        sl = seg_lens[seg_idx]
+        t = 0.0 if sl < 1e-9 else max(0.0, min(1.0, (target - accum) / sl))
+        a, b = coords[seg_idx], coords[seg_idx + 1]
+        pt = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+        prev = pts[-1]
+        pts.append(pt)
+        dists.append(haversine_m(prev[0], prev[1], pt[0], pt[1]))
+    return pts, dists
+
+
+def enrich_graph_terrain_profiles(
+    graph: dict[str, Any],
+    sample_fn: Any,
+    trail_coords_by_id: dict[str, list[tuple[float, float]]] | None = None,
+    step_m: float = 10.0,
+) -> None:
+    """Stats-only high-resolution z14 Terrarium profile pass.
+
+    Leaves nodes, edge endpoints, coords, and routing orientation strictly untouched.
+    Adds edge.gradeReliable, ensures edge.maxGradePct >= edge.avgGradePct, and populates
+    steep30Pct, flatSkiM, flatBoardM, profStepM, profStartEleM, prof on trail/bowl_connector
+    edges plus avgGradeDeg, maxGradeDeg, flatSkiM, flatBoardM, and profile on trails.
+    """
+    edges = graph.get("edges", [])
+    edges_by_trail: dict[str, list[dict[str, Any]]] = {}
+
+    for edge in edges:
+        length_m = float(edge.get("lengthM", 0.0))
+        avg_g = float(edge.get("avgGradePct", 0.0))
+        max_g = float(edge.get("maxGradePct", 0.0))
+        edge["maxGradePct"] = round(max(max_g, avg_g), 1)
+        edge["gradeReliable"] = bool(length_m >= 20.0)
+
+        if edge.get("kind") not in ("trail", "bowl_connector"):
+            continue
+        tid = edge.get("trailId")
+        if tid:
+            edges_by_trail.setdefault(tid, []).append(edge)
+
+        raw_coords = [(float(c[0]), float(c[1])) for c in edge.get("coords", [])]
+        if len(raw_coords) < 2 or length_m <= 0.5:
+            continue
+
+        pts, seg_dists = _resample_polyline_m(raw_coords, step_m=step_m)
+        eles = [float(sample_fn(la, lo)) for la, lo in pts]
+        dm = [int(round((eles[i + 1] - eles[i]) * 10.0)) for i in range(len(eles) - 1)]
+
+        flat_ski = 0.0
+        flat_board = 0.0
+        cum_d = [0.0]
+        for i, d in enumerate(seg_dists):
+            cum_d.append(cum_d[-1] + d)
+            if d > 1e-3:
+                down_grade = (eles[i] - eles[i + 1]) / d
+                if down_grade < 0.04:
+                    flat_ski += d
+                if down_grade < 0.07:
+                    flat_board += d
+
+        # Rolling ~30 m steepest window grade (%)
+        max_win_pct = 0.0
+        total_d = cum_d[-1]
+        if total_d >= 30.0:
+            j = 0
+            for i in range(len(pts)):
+                while j < len(pts) - 1 and (cum_d[j] - cum_d[i]) < 25.0:
+                    j += 1
+                win_d = cum_d[j] - cum_d[i]
+                if win_d >= 25.0:
+                    pct = abs(eles[j] - eles[i]) / win_d * 100.0
+                    if pct > max_win_pct:
+                        max_win_pct = pct
+            steep30_pct = min(130.0, max_win_pct)
+        else:
+            steep30_pct = min(130.0, edge["maxGradePct"])
+
+        edge["steep30Pct"] = round(steep30_pct, 1)
+        edge["flatSkiM"] = round(flat_ski, 1)
+        edge["flatBoardM"] = round(flat_board, 1)
+        edge["profStepM"] = round(total_d / max(1, len(dm)), 1)
+        edge["profStartEleM"] = round(eles[0], 1)
+        edge["prof"] = dm
+
+    for trail in graph.get("trails", []):
+        tid = trail["id"]
+        t_len = max(1.0, float(trail.get("lengthM", 0.0)))
+        vert = max(0.0, float(trail.get("topEleM", 0.0)) - float(trail.get("bottomEleM", 0.0)))
+        trail["avgGradeDeg"] = round(math.degrees(math.atan2(vert, t_len)), 1)
+        t_edges = edges_by_trail.get(tid, [])
+        reliable_steep = [float(e.get("steep30Pct", e.get("maxGradePct", 0.0))) for e in t_edges if float(e.get("lengthM", 0.0)) >= 30.0]
+        if not reliable_steep:
+            reliable_steep = [float(e.get("steep30Pct", e.get("maxGradePct", 0.0))) for e in t_edges]
+        max_steep_pct = max(reliable_steep) if reliable_steep else 0.0
+        trail["maxGradeDeg"] = round(math.degrees(math.atan(max_steep_pct / 100.0)), 1)
+        trail["flatSkiM"] = round(sum(float(e.get("flatSkiM", 0.0)) for e in t_edges), 1)
+        trail["flatBoardM"] = round(sum(float(e.get("flatBoardM", 0.0)) for e in t_edges), 1)
+
+        src_coords = (trail_coords_by_id or {}).get(tid)
+        if not src_coords and t_edges:
+            merged_pts: list[tuple[float, float]] = []
+            for e in t_edges:
+                for c in e.get("coords", []):
+                    pt = (float(c[0]), float(c[1]))
+                    if not merged_pts or merged_pts[-1] != pt:
+                        merged_pts.append(pt)
+            src_coords = merged_pts
+        if src_coords and len(src_coords) >= 2:
+            p_step = max(10.0, t_len / 48.0)
+            p_pts, p_dists = _resample_polyline_m(src_coords, step_m=p_step)
+            p_eles = [float(sample_fn(la, lo)) for la, lo in p_pts]
+            p_dm = [int(round((p_eles[i + 1] - p_eles[i]) * 10.0)) for i in range(len(p_eles) - 1)]
+            p_total = sum(p_dists)
+            trail["profile"] = {
+                "stepM": round(p_total / max(1, len(p_dm)), 1),
+                "startEleM": round(p_eles[0], 1),
+                "dm": p_dm,
+            }

@@ -40,6 +40,11 @@
     { name: 'EASIEST', label: 'Easiest' },
   ];
 
+  const RIDER_OPTIONS = [
+    { name: 'SKI', label: 'Skier' },
+    { name: 'BOARD', label: 'Boarder' },
+  ];
+
   const CROWD_OPTIONS = [
     { name: 'QUIET', label: 'Quiet' },
     { name: 'MODERATE', label: 'Moderate' },
@@ -186,6 +191,9 @@
           followPaused = nextPaused;
           render();
         }
+      } else if (ev.type === 'selectAlternate' && Number.isFinite(Number(ev.idx))) {
+        haptic('tick');
+        send({ type: 'selectAlternate', idx: Number(ev.idx) });
       } else if (ev.type === 'ready') {
         lastSyncedTheme = null;
         lastSyncedIs3d = null;
@@ -215,8 +223,8 @@
     }
     if (mode === 'directions') {
       return {
-        top: Math.round(topInset + (previewOptionsOpen ? 268 : 134)),
-        bottom: Math.round(bottomInset + (previewDetent === 'expanded' ? vh * 0.56 : 186)),
+        top: Math.round(topInset + (previewOptionsOpen ? 304 : 134)),
+        bottom: Math.round(bottomInset + (previewDetent === 'expanded' ? vh * 0.58 : 216)),
         left: 0,
         right: 0,
       };
@@ -224,7 +232,7 @@
     if (mode === 'place') {
       return {
         top: Math.round(topInset + 72),
-        bottom: Math.round(bottomInset + (placeDetent === 'half' ? vh * 0.48 : 212)),
+        bottom: Math.round(bottomInset + (placeDetent === 'half' ? vh * 0.50 : 254)),
         left: 0,
         right: 0,
       };
@@ -317,12 +325,15 @@
       ? state.activeNav.route
       : state.previewRoute || null;
     window.SkiNavMap.setRoute(activeRoute && activeRoute.routeGeoJson ? activeRoute.routeGeoJson : null);
+    if (typeof window.SkiNavMap.setAltRoutes === 'function') {
+      window.SkiNavMap.setAltRoutes(mode === 'directions' && state.altRouteGeoJson ? state.altRouteGeoJson : null);
+    }
 
     applySettledPadding(false);
 
     if (mode === 'directions' && state.previewRoute && state.previewRoute.bounds) {
       const r = state.previewRoute;
-      const rKey = `${r.startNodeId}|${r.destinationNodeId}|${Math.round(r.totalDistanceM || 0)}`;
+      const rKey = `${r.startNodeId}|${r.destinationNodeId}`;
       if (rKey !== lastFittedRouteKey) {
         lastFittedRouteKey = rKey;
         applySettledPadding(true);
@@ -380,6 +391,155 @@
     `;
   }
 
+  function flatThresholdDeg() {
+    const isBoard = state && state.prefs && state.prefs.riderMode === 'BOARD';
+    return Math.atan(isBoard ? 0.07 : 0.04) * (180 / Math.PI);
+  }
+
+  function pitchBandFill(deg, flatDeg, patId) {
+    if (deg < flatDeg) return `url(#${patId})`;
+    if (deg < 15) return 'var(--profile-gentle)';
+    if (deg <= 25) return 'var(--accent)';
+    return 'var(--text-primary)';
+  }
+
+  function renderTrailSparklineSvg(profile) {
+    if (!profile || !Array.isArray(profile.dm) || profile.dm.length === 0) return '';
+    const W = 320;
+    const H = 48;
+    const padT = 5;
+    const padB = 3;
+    const drawH = H - padT - padB;
+    const stepM = Math.max(1, Number(profile.stepM || 10));
+    const eles = [Number(profile.startEleM || 0)];
+    const grades = [];
+    for (const dInt of profile.dm) {
+      const dm = Number(dInt) / 10;
+      eles.push(eles[eles.length - 1] + dm);
+      grades.push(Math.atan2(-dm, stepM) * (180 / Math.PI));
+    }
+    const minE = Math.min(...eles);
+    const maxE = Math.max(...eles);
+    const span = Math.max(15, maxE - minE);
+    const xAt = (i) => (i / Math.max(1, grades.length)) * W;
+    const yAt = (e) => padT + drawH - ((e - minE) / span) * drawH;
+    const flatDeg = flatThresholdDeg();
+    const patId = 'sn-hatch-trail';
+    const bands = grades.map((g, i) => {
+      const x0 = xAt(i).toFixed(1);
+      const x1 = xAt(i + 1).toFixed(1);
+      const y0 = yAt(eles[i]).toFixed(1);
+      const y1 = yAt(eles[i + 1]).toFixed(1);
+      return `<polygon points="${x0},${y0} ${x1},${y1} ${x1},${H} ${x0},${H}" fill="${pitchBandFill(g, flatDeg, patId)}"/>`;
+    }).join('');
+    const linePts = eles.map((e, i) => `${xAt(i).toFixed(1)},${yAt(e).toFixed(1)}`).join(' ');
+    return `
+      <div class="sn-profile-wrap">
+        <svg class="sn-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Trail elevation and steepness profile">
+          <defs>
+            <pattern id="${patId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="6" height="6" fill="var(--amber-tint)"/>
+              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--amber)" stroke-width="2"/>
+            </pattern>
+          </defs>
+          ${bands}
+          <polyline points="${linePts}" fill="none" stroke="var(--text-primary)" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+        <div class="sn-profile-labels">
+          <span>${Math.round(eles[0])} m</span>
+          <span>${Math.round(eles[eles.length - 1])} m</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRouteProfileSvg(profileLegs) {
+    if (!Array.isArray(profileLegs) || profileLegs.length === 0) return '';
+    const W = 320;
+    const H = 64;
+    const padT = 6;
+    const padB = 4;
+    const drawH = H - padT - padB;
+    const liftPx = 20;
+    const liftCount = profileLegs.filter((l) => l.kind === 'lift').length;
+    const totalSkiDist = profileLegs
+      .filter((l) => l.kind !== 'lift')
+      .reduce((s, l) => s + Math.max(10, Number(l.distanceM || 0)), 0);
+    const availSkiW = Math.max(60, W - liftCount * liftPx);
+    const allEles = [];
+    for (const l of profileLegs) {
+      for (const e of l.elevationsM || []) allEles.push(Number(e));
+    }
+    if (allEles.length < 2) return '';
+    const minE = Math.min(...allEles);
+    const maxE = Math.max(...allEles);
+    const span = Math.max(20, maxE - minE);
+    const yAt = (e) => padT + drawH - ((e - minE) / span) * drawH;
+    const flatDeg = flatThresholdDeg();
+    const patId = 'sn-hatch-route';
+
+    let curX = 0;
+    const body = profileLegs.map((leg) => {
+      const stepIdx = Number(leg.stepIndex || 0);
+      if (leg.kind === 'lift') {
+        const x0 = curX;
+        const x1 = curX + liftPx;
+        curX = x1;
+        const y0 = yAt(Number(leg.startEleM || minE));
+        const y1 = yAt(Number(leg.endEleM || minE));
+        return `
+          <g class="sn-profile-hit" data-act="focus-step" data-step-idx="${stepIdx}">
+            <rect x="${x0.toFixed(1)}" y="0" width="${liftPx}" height="${H}" fill="transparent"/>
+            <line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="var(--lift-red)" stroke-width="2" stroke-dasharray="3,2"/>
+            <circle cx="${((x0 + x1) * 0.5).toFixed(1)}" cy="${((y0 + y1) * 0.5).toFixed(1)}" r="2.2" fill="var(--lift-red)"/>
+          </g>
+        `;
+      }
+      const w = Math.max(8, (Math.max(10, Number(leg.distanceM || 0)) / Math.max(1, totalSkiDist)) * availSkiW);
+      const xStart = curX;
+      curX += w;
+      const eles = Array.isArray(leg.elevationsM) && leg.elevationsM.length >= 2
+        ? leg.elevationsM.map(Number)
+        : [Number(leg.startEleM || minE), Number(leg.endEleM || minE)];
+      const grades = Array.isArray(leg.gradesDeg) && leg.gradesDeg.length === eles.length - 1
+        ? leg.gradesDeg.map(Number)
+        : new Array(eles.length - 1).fill(0);
+      const segs = grades.map((g, i) => {
+        const x0 = xStart + (i / grades.length) * w;
+        const x1 = xStart + ((i + 1) / grades.length) * w;
+        const y0 = yAt(eles[i]);
+        const y1 = yAt(eles[i + 1]);
+        return `<polygon points="${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x1.toFixed(1)},${H} ${x0.toFixed(1)},${H}" fill="${pitchBandFill(g, flatDeg, patId)}"/>`;
+      }).join('');
+      const pts = eles.map((e, i) => `${(xStart + (i / Math.max(1, grades.length)) * w).toFixed(1)},${yAt(e).toFixed(1)}`).join(' ');
+      return `
+        <g class="sn-profile-hit" data-act="focus-step" data-step-idx="${stepIdx}">
+          ${segs}
+          <polyline points="${pts}" fill="none" stroke="var(--text-primary)" stroke-width="2" stroke-linejoin="round"/>
+          <rect x="${xStart.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${H}" fill="transparent"/>
+        </g>
+      `;
+    }).join('');
+
+    return `
+      <div class="sn-profile-wrap">
+        <svg class="sn-profile-svg is-route" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Route elevation and steepness profile">
+          <defs>
+            <pattern id="${patId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="6" height="6" fill="var(--amber-tint)"/>
+              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--amber)" stroke-width="2"/>
+            </pattern>
+          </defs>
+          ${body}
+        </svg>
+        <div class="sn-profile-labels">
+          <span>${Math.round(maxE)} m high</span>
+          <span>${Math.round(minE)} m low</span>
+        </div>
+      </div>
+    `;
+  }
+
   function renderPlaceSheet() {
     const f = state && state.inspectedFeature;
     if (!f) return '';
@@ -398,6 +558,24 @@
     if (f.isGroomed) {
       badgeParts.push(`<span class="sn-badge is-groomed">Groomed</span>`);
     }
+    if (f.isCatTrack) {
+      badgeParts.push(`<span class="sn-badge is-warn">Cat track</span>`);
+    }
+    if (f.isNarrow) {
+      badgeParts.push(`<span class="sn-badge">Narrow</span>`);
+    }
+
+    let statsHtml = '';
+    if (f.kind === 'trail' && Number.isFinite(Number(f.lengthM)) && Number(f.lengthM) > 0) {
+      const flatPart = Number(f.flatM || 0) >= 40
+        ? ` · <span class="sn-flat-warn">flat ${escHtml(formatDist(f.flatM))}</span>`
+        : '';
+      statsHtml = `<div class="sn-terrain-stats">${Math.round(Number(f.verticalM || 0))} m vert · ${escHtml(formatDist(f.lengthM))} · avg ${Number(f.avgGradeDeg || 0).toFixed(0)}° · max ${Number(f.maxGradeDeg || 0).toFixed(0)}°${flatPart}</div>`;
+    } else if (f.kind === 'lift' && Number.isFinite(Number(f.verticalM))) {
+      const mins = Math.max(1, Math.round((Number(f.durationSec || 0)) / 60));
+      statsHtml = `<div class="sn-terrain-stats">${Math.round(Number(f.verticalM || 0))} m vert · ~${mins} min</div>`;
+    }
+    const sparkHtml = f.kind === 'trail' && f.profile ? renderTrailSparklineSvg(f.profile) : '';
 
     return `
       <section class="sn-sheet ${placeDetent === 'half' ? 'is-half' : ''}" data-sheet="place" aria-label="${escHtml(f.title)}">
@@ -408,10 +586,13 @@
               <div class="sn-row-badges" style="margin-bottom:6px">${badgeParts.join('')}</div>
               <h2 class="sn-sheet-title">${escHtml(f.title)}</h2>
               ${f.subtitle ? `<p class="sn-sheet-sub">${escHtml(f.subtitle)}</p>` : ''}
+              ${statsHtml}
+              ${f.note ? `<div class="sn-place-note">${escHtml(f.note)}</div>` : ''}
               ${f.routeLabel ? `<div class="sn-route-target">Routes to ${escHtml(f.routeLabel)}</div>` : ''}
             </div>
             <button type="button" class="sn-icon-btn" data-act="dismiss-inspect" aria-label="Close place sheet">${I.close(20)}</button>
           </div>
+          ${sparkHtml}
           ${f.exceedsDifficultyFilter ? `<div class="sn-notice">${I.warning(17)}<span>Above your current difficulty filter (${escHtml(DIFF_DISPLAY[(state.prefs && state.prefs.maxDifficulty) || 'double_black'] || '')}). Routing may skip this run unless you raise the cap.</span></div>` : ''}
           <div class="sn-sheet-actions">
             <button type="button" class="sn-btn is-primary is-lg" data-act="preview-route">${I.directions(19)}<span>Directions</span></button>
@@ -452,6 +633,51 @@
     const cw = r.closingWarning || { level: 'NONE', message: '' };
     const showWarn = cw.level === 'TIGHT' || cw.level === 'MISSED';
     const isDebug = Boolean(state && state.isDebug);
+    const alts = Array.isArray(state && state.previewAlternates) ? state.previewAlternates : [];
+    const selIdx = Math.max(0, Math.min(Number((state && state.selectedAltIdx) || 0), Math.max(0, alts.length - 1)));
+    const riderLabel = prefs.riderMode === 'BOARD' ? 'Boarder' : 'Skier';
+    const preferLabel = (PRIORITY_OPTIONS.find((p) => p.name === prefs.priority) || PRIORITY_OPTIONS[0]).label;
+
+    const ts = r.terrainStats;
+    const statsStripHtml = ts ? (() => {
+      const flatClass = Number(ts.flatPct || 0) > 15 ? 'sn-flat-warn' : '';
+      const steepPart = Number(ts.steepestDeg || 0) > 0
+        ? ` · max ${Number(ts.steepestDeg).toFixed(0)}°${ts.steepestName ? ' ' + escHtml(ts.steepestName) : ''}`
+        : '';
+      const flatPart = Number(ts.flatM || 0) >= 20
+        ? ` · <span class="${flatClass}">flat ${escHtml(formatDist(ts.flatM))}</span>`
+        : '';
+      return `<div class="sn-terrain-stats">↓${Math.round(Number(ts.verticalDropM || 0))} m · avg ${Number(ts.avgGradeDeg || 0).toFixed(0)}°${steepPart}${flatPart}</div>`;
+    })() : '';
+
+    const visibleAlts = previewDetent === 'expanded'
+      ? alts
+      : (alts.length > 0 ? [alts[selIdx]] : []);
+
+    const altRowsHtml = visibleAlts.length > 0 ? `
+      <div class="sn-alt-list" role="radiogroup" aria-label="Route options">
+        ${visibleAlts.map((alt) => {
+          const isSel = alt.idx === selIdx;
+          const badgeHtml = (alt.badges || []).map((b) => `<span class="sn-badge ${b === 'Fastest' ? 'is-open' : b === 'Easiest' ? 'is-groomed' : ''}">${escHtml(b)}</span>`).join('');
+          const deltaMin = Math.round((Number(alt.deltaSec || 0)) / 60);
+          const deltaChip = !isSel && deltaMin !== 0 ? `<span class="sn-badge">${deltaMin > 0 ? '+' : ''}${deltaMin} min</span>` : '';
+          return `
+            <button type="button" class="sn-alt-row ${isSel ? 'is-selected' : ''}" data-act="select-alt" data-idx="${alt.idx}" role="radio" aria-checked="${isSel}">
+              <div class="sn-alt-row-top">
+                <span class="sn-alt-eta">${escHtml(formatEtaMin(alt.totalDurationSec))}</span>
+                <span class="sn-alt-meta">${alt.liftCount} ${alt.liftCount === 1 ? 'lift' : 'lifts'}${alt.maxDifficulty ? ` · ${I.diffIcon(alt.maxDifficulty, 11)} ${escHtml(DIFF_DISPLAY[alt.maxDifficulty] || alt.maxDifficulty)}` : ''}${alt.via ? ` · via ${escHtml(alt.via)}` : ''}</span>
+              </div>
+              <div class="sn-alt-badges">${badgeHtml}${deltaChip}</div>
+            </button>
+          `;
+        }).join('')}
+        ${previewDetent !== 'expanded' && alts.length > 1 ? `<button type="button" class="sn-alt-more" data-act="toggle-preview-steps">${alts.length - 1} more ${alts.length - 1 === 1 ? 'route' : 'routes'}</button>` : ''}
+      </div>
+    ` : '';
+
+    const routeProfileHtml = previewDetent === 'expanded' && Array.isArray(r.profileLegs) && r.profileLegs.length > 0
+      ? renderRouteProfileSvg(r.profileLegs)
+      : '';
 
     return `
       <div class="sn-top-stack">
@@ -476,10 +702,16 @@
               <span>Options</span>
               ${previewOptionsOpen ? I.chevronUp(15) : I.chevronDown(15)}
             </button>
-            <span class="sn-card-sub">${escHtml(DIFF_DISPLAY[prefs.maxDifficulty] || '2× Black')} · ${escHtml((PRIORITY_OPTIONS.find((p) => p.name === prefs.priority) || PRIORITY_OPTIONS[0]).label)}</span>
+            <span class="sn-card-sub">${escHtml(riderLabel)} · ${escHtml(DIFF_DISPLAY[prefs.maxDifficulty] || '2× Black')} · ${escHtml(preferLabel)}</span>
           </div>
           ${previewOptionsOpen ? `
             <div class="sn-options-panel">
+              <div class="sn-opt-group">
+                <div class="sn-opt-label">Rider</div>
+                <div class="sn-seg-row">
+                  ${RIDER_OPTIONS.map((rd) => `<button type="button" class="sn-seg-btn ${(prefs.riderMode || 'SKI') === rd.name ? 'is-active' : ''}" data-act="pref-rider" data-val="${rd.name}">${rd.label}</button>`).join('')}
+                </div>
+              </div>
               <div class="sn-opt-group">
                 <div class="sn-opt-label">Max difficulty</div>
                 <div class="sn-seg-row">
@@ -496,7 +728,7 @@
                 </div>
               </div>
               <div class="sn-opt-group">
-                <div class="sn-opt-label">Priority</div>
+                <div class="sn-opt-label">Prefer</div>
                 <div class="sn-seg-row">
                   ${PRIORITY_OPTIONS.map((p) => `<button type="button" class="sn-seg-btn ${prefs.priority === p.name ? 'is-active' : ''}" data-act="pref-priority" data-val="${p.name}">${p.label}</button>`).join('')}
                 </div>
@@ -515,22 +747,26 @@
       <section class="sn-sheet ${previewDetent === 'expanded' ? 'is-expanded' : ''}" data-sheet="directions" aria-label="Route preview">
         <div class="sn-sheet-handle" data-handle="directions" role="button" tabindex="0" aria-label="Expand or collapse route steps"></div>
         <div class="sn-sheet-content">
-          <div class="sn-preview-headline">
-            <span class="sn-eta-big">${escHtml(formatEtaMin(r.totalDurationSec))}</span>
-            <span class="sn-preview-meta">
-              <span>${escHtml(formatDist(r.totalDistanceM))}</span>
-              <span>·</span>
-              <span>${r.liftCount} ${r.liftCount === 1 ? 'lift' : 'lifts'}</span>
-              ${r.maxDifficulty ? `<span>·</span>${I.diffIcon(r.maxDifficulty, 13)}<span>${escHtml(DIFF_DISPLAY[r.maxDifficulty] || r.maxDifficulty)}</span>` : ''}
-            </span>
-          </div>
+          ${altRowsHtml || `
+            <div class="sn-preview-headline">
+              <span class="sn-eta-big">${escHtml(formatEtaMin(r.totalDurationSec))}</span>
+              <span class="sn-preview-meta">
+                <span>${escHtml(formatDist(r.totalDistanceM))}</span>
+                <span>·</span>
+                <span>${r.liftCount} ${r.liftCount === 1 ? 'lift' : 'lifts'}</span>
+                ${r.maxDifficulty ? `<span>·</span>${I.diffIcon(r.maxDifficulty, 13)}<span>${escHtml(DIFF_DISPLAY[r.maxDifficulty] || r.maxDifficulty)}</span>` : ''}
+              </span>
+            </div>
+          `}
+          ${statsStripHtml}
           ${r.arrivalLocal && r.closeTimeLocal ? `<div class="sn-sheet-sub">Arrive ${escHtml(r.arrivalLocal)} · lifts close ${escHtml(r.closeTimeLocal)}</div>` : ''}
           ${showWarn ? `<div class="sn-notice ${cw.level === 'MISSED' ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(cw.message)}</span></div>` : ''}
           <div class="sn-sheet-actions">
             <button type="button" class="sn-btn is-primary is-lg" data-act="start-nav">${I.directions(19)}<span>Start</span></button>
             ${isDebug ? `<button type="button" class="sn-btn is-lg" data-act="start-sim">Sim</button>` : ''}
-            <button type="button" class="sn-btn is-lg" data-act="toggle-preview-steps">${previewDetent === 'expanded' ? 'Hide Steps' : 'Steps'}</button>
+            <button type="button" class="sn-btn is-lg" data-act="toggle-preview-steps">${previewDetent === 'expanded' ? 'Hide Details' : 'Details'}</button>
           </div>
+          ${routeProfileHtml}
           ${previewDetent === 'expanded' ? renderStepsListHtml(r.steps) : ''}
         </div>
       </section>
@@ -1177,6 +1413,14 @@
       case 'pref-priority':
         haptic('tick');
         send({ type: 'updatePreferences', priority: btn.getAttribute('data-val') });
+        break;
+      case 'pref-rider':
+        haptic('tick');
+        send({ type: 'updatePreferences', riderMode: btn.getAttribute('data-val') });
+        break;
+      case 'select-alt':
+        haptic('tick');
+        send({ type: 'selectAlternate', idx: Number(btn.getAttribute('data-idx')) });
         break;
       case 'pref-crowd':
         haptic('tick');

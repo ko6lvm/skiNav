@@ -11,13 +11,14 @@ from pathlib import Path
 from build_sprites import build_sprites
 from build_styles import build_styles
 from pack_builder.dem import fetch_dem_grid, refine_points_with_epqs
-from pack_builder.graph import build_resort_pack
+from pack_builder.graph import build_resort_pack, enrich_graph_terrain_profiles
 from pack_builder.osm import fetch_osm, parse_osm_elements
 from pack_builder.terrain_assets import (
     _expand_bbox_m,
     build_dem_pyramid,
     build_piste_clearings,
     build_resort_boundary_and_context,
+    build_z14_sampler,
     fetch_naip_rgbnir,
     generate_highres_contours,
     vectorize_landcover,
@@ -94,6 +95,13 @@ def main() -> int:
         out_dem_dir=map_dir / "dem",
         quant_mask=0x00,
         refresh=args.refresh,
+    )
+    z14_sampler = build_z14_sampler(cam_bounds, cache_dir=cache_dir)
+    enrich_graph_terrain_profiles(
+        pack["graph"],
+        z14_sampler,
+        trail_coords_by_id=pack.get("trailMainCoords"),
+        step_m=10.0,
     )
     contours = generate_highres_contours(
         mosaic_dem,

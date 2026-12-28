@@ -211,6 +211,69 @@ def build_dem_pyramid(
     return meta, mosaic_dem
 
 
+def build_z14_sampler(
+    camera_bounds: dict[str, float],
+    cache_dir: Path,
+):
+    """Build a bilinear Terrarium elevation sampler (z14 inside ext_2km, z13 fallback outside).
+
+    Uses already-cached raw Terrarium PNG tiles from build_dem_pyramid() without modifying
+    the 84x72 routing orientation DEM or bundled z8-z13 PNG pyramid.
+    """
+    raw_cache = cache_dir / "terrarium"
+    ext_2km = _expand_bbox_m(camera_bounds, 2000.0)
+    ext_4km = _expand_bbox_m(camera_bounds, 4000.0)
+
+    def _load_zoom_tiles(z: int, bbox: dict[str, float]) -> dict[tuple[int, int], Any]:
+        loaded: dict[tuple[int, int], Any] = {}
+        for tx, ty in _tile_range_for_bbox(bbox, z):
+            p = raw_cache / f"{z}_{tx}_{ty}.png"
+            if not p.is_file():
+                p = _download_raw_terrarium(z, tx, ty, raw_cache, refresh=False)
+            loaded[(tx, ty)] = Image.open(p).convert("RGB").load()
+        return loaded
+
+    z14_imgs = _load_zoom_tiles(14, ext_2km)
+    z13_imgs = _load_zoom_tiles(13, ext_4km)
+
+    def _decode(acc: Any, px: int, py: int) -> float:
+        r_px, g_px, b_px = acc[px, py]
+        return (r_px * 256.0 + g_px + b_px / 256.0) - 32768.0
+
+    def _sample_bilinear(imgs: dict[tuple[int, int], Any], lat: float, lon: float, z: int) -> float | None:
+        xf, yf = _latlon_to_tile_xy(lat, lon, z)
+        tx, ty = int(math.floor(xf)), int(math.floor(yf))
+        acc = imgs.get((tx, ty))
+        if acc is None:
+            return None
+        fx = (xf - tx) * 256.0 - 0.5
+        fy = (yf - ty) * 256.0 - 0.5
+        x0 = max(0, min(255, int(math.floor(fx))))
+        y0 = max(0, min(255, int(math.floor(fy))))
+        x1 = min(255, x0 + 1)
+        y1 = min(255, y0 + 1)
+        txf = max(0.0, min(1.0, fx - x0))
+        tyf = max(0.0, min(1.0, fy - y0))
+        v00 = _decode(acc, x0, y0)
+        v10 = _decode(acc, x1, y0)
+        v01 = _decode(acc, x0, y1)
+        v11 = _decode(acc, x1, y1)
+        top = v00 * (1.0 - txf) + v10 * txf
+        bot = v01 * (1.0 - txf) + v11 * txf
+        return top * (1.0 - tyf) + bot * tyf
+
+    def sample(lat: float, lon: float) -> float:
+        val = _sample_bilinear(z14_imgs, lat, lon, 14)
+        if val is not None:
+            return val
+        val13 = _sample_bilinear(z13_imgs, lat, lon, 13)
+        if val13 is not None:
+            return val13
+        return 2200.0
+
+    return sample
+
+
 def _rdp_simplify(pts: list[tuple[float, float]], eps: float) -> list[tuple[float, float]]:
     if len(pts) <= 2:
         return pts

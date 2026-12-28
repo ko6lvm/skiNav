@@ -13,6 +13,7 @@
   --accent: #6d4eb3;
   --accent-fg: #ffffff;
   --accent-tint: rgba(109, 78, 179, 0.11);
+  --profile-gentle: #e7e1f7;
   --lift-red: #dc2626;
   --park-orange: #f97316;
   --park-tint: rgba(249, 115, 22, 0.13);
@@ -51,6 +52,7 @@
   --accent: #a78bfa;
   --accent-fg: #1a1917;
   --accent-tint: rgba(167, 139, 250, 0.16);
+  --profile-gentle: #27213a;
   --lift-red: #f87171;
   --park-orange: #fb923c;
   --park-tint: rgba(251, 146, 60, 0.16);
@@ -1408,4 +1410,127 @@ input[type="search"]::-webkit-search-cancel-button {
 
 .sn-hidden {
   display: none !important;
+}
+
+/* ---------- Terrain Stats, Route Alternatives & Elevation Profiles ---------- */
+.sn-terrain-stats {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.sn-flat-warn {
+  color: var(--amber);
+}
+
+.sn-place-note {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.sn-profile-wrap {
+  margin-top: 10px;
+  padding: 6px 8px 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.sn-profile-svg {
+  display: block;
+  width: 100%;
+  height: 48px;
+}
+
+.sn-profile-svg.is-route {
+  height: 64px;
+}
+
+.sn-profile-hit {
+  cursor: pointer;
+}
+
+.sn-profile-labels {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sn-alt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sn-alt-row {
+  width: 100%;
+  min-height: 56px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  text-align: left;
+}
+
+.sn-alt-row.is-selected {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+
+.sn-alt-row:active {
+  background: var(--bg-pressed);
+}
+
+.sn-alt-row-top {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sn-alt-eta {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sn-alt-meta {
+  font-size: 13px;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sn-alt-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sn-alt-more {
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  align-self: flex-start;
 }

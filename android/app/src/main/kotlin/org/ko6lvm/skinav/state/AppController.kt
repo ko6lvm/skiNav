@@ -13,6 +13,7 @@ import org.ko6lvm.skinav.BuildConfig
 import org.ko6lvm.skinav.core.feedback.IssueTag
 import org.ko6lvm.skinav.core.feedback.MapIssueFlag
 import org.ko6lvm.skinav.core.model.Difficulty
+import org.ko6lvm.skinav.core.model.ElevationProfile
 import org.ko6lvm.skinav.core.model.GeoMath
 import org.ko6lvm.skinav.core.model.LatLon
 import org.ko6lvm.skinav.core.nav.*
@@ -63,6 +64,17 @@ data class InspectedFeature(
     val difficulty: Difficulty? = null,
     val badgeLabel: String? = null,
     val exceedsDifficultyFilter: Boolean = false,
+    val verticalM: Double? = null,
+    val lengthM: Double? = null,
+    val durationSec: Double? = null,
+    val avgGradeDeg: Double? = null,
+    val maxGradeDeg: Double? = null,
+    val flatM: Double? = null,
+    val flatPct: Int? = null,
+    val isCatTrack: Boolean = false,
+    val isNarrow: Boolean = false,
+    val note: String? = null,
+    val profile: ElevationProfile? = null,
 )
 
 data class SkiNavUiState(
@@ -79,6 +91,8 @@ data class SkiNavUiState(
     val inspectedFeature: InspectedFeature? = null,
     val customStartNodeId: String? = null,
     val previewRoute: SkiRoute? = null,
+    val previewAlternates: List<RouteAlternativeSummary> = emptyList(),
+    val selectedAltIdx: Int = 0,
     val activeNav: NavUpdate? = null,
     val lastGpsFix: GpsFix? = null,
     val recentDestinations: List<Pair<String, String>> = emptyList(),
@@ -155,7 +169,8 @@ class AppController(private val appContext: Context) {
     )
 
     fun updatePreferences(transform: (RoutePreferences) -> RoutePreferences) {
-        val next = transform(_state.value.prefs)
+        val prevPrefs = _state.value.prefs
+        val next = transform(prevPrefs)
         store.savePreferences(next)
         _state.update { s ->
             val updatedInspect = s.inspectedFeature?.let { f ->
@@ -164,7 +179,7 @@ class AppController(private val appContext: Context) {
             s.copy(prefs = next, inspectedFeature = updatedInspect)
         }
         _state.value.previewRoute?.let { prev ->
-            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel, preserveSelection = (next.priority == prevPrefs.priority))
         }
     }
 
@@ -176,6 +191,7 @@ class AppController(private val appContext: Context) {
         allowVillageSide: Boolean? = null,
         priorityName: String? = null,
         crowdLevelName: String? = null,
+        riderModeName: String? = null,
     ) {
         val parsedDiff = maxDifficultyWire?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { wire ->
             Difficulty.entries.firstOrNull { it.wire == wire }
@@ -186,6 +202,9 @@ class AppController(private val appContext: Context) {
         val parsedCrowd = crowdLevelName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
             CrowdLevel.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
         }
+        val parsedRider = riderModeName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            RiderMode.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
         updatePreferences { current ->
             current.copy(
                 maxDifficulty = parsedDiff ?: current.maxDifficulty,
@@ -195,6 +214,7 @@ class AppController(private val appContext: Context) {
                 allowVillageSide = allowVillageSide ?: current.allowVillageSide,
                 priority = parsedPriority ?: current.priority,
                 crowdLevel = parsedCrowd ?: current.crowdLevel,
+                riderMode = parsedRider ?: current.riderMode,
             )
         }
     }
@@ -281,7 +301,7 @@ class AppController(private val appContext: Context) {
                 kind = "lift",
                 id = lift.id,
                 title = lift.name,
-                subtitle = "${lift.type.label} · ${(lift.verticalM * 3.28084).roundToInt()} ft vert · ${if (open) "Open" else "Closed"}",
+                subtitle = "${lift.type.label} · ${if (open) "Open" else "Closed"}",
                 routeNodeId = lift.baseNodeId,
                 routeLabel = "${lift.name} Base",
                 lat = baseNode?.lat ?: 0.0,
@@ -290,6 +310,9 @@ class AppController(private val appContext: Context) {
                 isLift = true,
                 isOpen = open,
                 badgeLabel = "Lift",
+                verticalM = lift.verticalM,
+                lengthM = lift.lengthM,
+                durationSec = lift.durationSec,
             )
         }
         else -> graph.trails[id]?.let { trail ->
@@ -301,8 +324,12 @@ class AppController(private val appContext: Context) {
                 add(if (open) "Open" else "Closed")
                 if (groomed) add("Groomed")
                 if (trail.isVillageSide) add("Village Side")
-                add("${trail.lengthM.roundToInt()} m")
+                if (trail.isBowl) add("Bowl")
+                if (trail.isGlade) add("Glade")
+                if (trail.isMogul) add("Moguls")
             }.joinToString(" · ")
+            val flatM = if (prefs.riderMode == RiderMode.BOARD) trail.flatBoardM else trail.flatSkiM
+            val flatPct = if (trail.lengthM > 1.0) ((flatM / trail.lengthM) * 100.0).roundToInt().coerceIn(0, 100) else 0
             InspectedFeature(
                 kind = "trail",
                 id = trail.id,
@@ -318,6 +345,16 @@ class AppController(private val appContext: Context) {
                 isGroomed = groomed,
                 difficulty = trail.difficulty,
                 exceedsDifficultyFilter = trail.difficulty.rank > prefs.maxDifficulty.rank,
+                verticalM = (trail.topEleM - trail.bottomEleM).coerceAtLeast(0.0),
+                lengthM = trail.lengthM,
+                avgGradeDeg = trail.avgGradeDeg,
+                maxGradeDeg = trail.maxGradeDeg,
+                flatM = flatM,
+                flatPct = flatPct,
+                isCatTrack = trail.isCatTrack,
+                isNarrow = trail.isNarrow,
+                note = trail.note,
+                profile = trail.profile,
             )
         }
     }
@@ -364,35 +401,66 @@ class AppController(private val appContext: Context) {
         previewRouteTo(lodge, graph.pois[lodge]?.name ?: "Day Lodge")
     }
 
-    fun previewRouteTo(destinationNodeId: String, destLabel: String? = null) {
+    fun previewRouteTo(
+        destinationNodeId: String,
+        destLabel: String? = null,
+        preserveSelection: Boolean = true,
+    ) {
         val st = _state.value
+        val prevRoute = st.previewRoute
+        val prevSelectedId = if (preserveSelection && prevRoute != null && prevRoute.destinationNodeId == destinationNodeId) {
+            prevRoute.routeId.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val startId = st.customStartNodeId ?: SkiRouter.resolveDefaultStart(
             graph = graph,
             gpsPoint = st.lastGpsFix?.point,
             activeLiftId = st.activeNav?.activeLiftId,
         )
         val merged = mergeNow()
-        val route = SkiRouter.findRoute(
+        val alts = SkiRouter.findAlternatives(
             graph = graph,
             startNodeId = startId,
             destinationNodeId = destinationNodeId,
             prefs = st.prefs,
             status = merged,
             nowEpochMs = System.currentTimeMillis(),
+            maxRoutes = 3,
             destinationLabelOverride = destLabel,
         )
+        val idx = if (prevSelectedId != null) {
+            alts.indexOfFirst { it.id == prevSelectedId }.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+        val selected = alts.getOrNull(idx)?.route
         _state.update {
             it.copy(
                 status = merged,
                 inspectedFeature = null,
-                previewRoute = route,
-                snackbarMessage = if (route == null) "No open route matches current filters" else null,
+                previewRoute = selected,
+                previewAlternates = alts,
+                selectedAltIdx = idx,
+                snackbarMessage = if (selected == null) "No open route matches current filters" else null,
+            )
+        }
+    }
+
+    fun selectAlternate(idx: Int) {
+        val st = _state.value
+        if (idx !in st.previewAlternates.indices) return
+        val chosen = st.previewAlternates[idx]
+        _state.update {
+            it.copy(
+                selectedAltIdx = idx,
+                previewRoute = chosen.route,
             )
         }
     }
 
     fun dismissPreview() {
-        _state.update { it.copy(previewRoute = null) }
+        _state.update { it.copy(previewRoute = null, previewAlternates = emptyList(), selectedAltIdx = 0) }
     }
 
     fun hasLocationPermission(): Boolean =
@@ -448,7 +516,15 @@ class AppController(private val appContext: Context) {
             voiceCue = null,
             completedRecord = null,
         )
-        _state.update { it.copy(previewRoute = null, inspectedFeature = null, activeNav = initialUpdate) }
+        _state.update {
+            it.copy(
+                previewRoute = null,
+                previewAlternates = emptyList(),
+                selectedAltIdx = 0,
+                inspectedFeature = null,
+                activeNav = initialUpdate,
+            )
+        }
         if (simulate && BuildConfig.DEBUG) {
             startSimulation(route)
         } else {
@@ -642,12 +718,18 @@ class AppController(private val appContext: Context) {
         manualLifts[statusKey] = ManualOverride(isOpen = isOpen, setAtEpochMs = System.currentTimeMillis())
         store.saveManualOverrides("lifts", manualLifts)
         _state.update { it.copy(status = mergeNow()) }
+        _state.value.previewRoute?.let { prev ->
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+        }
     }
 
     fun toggleTrailManual(statusKey: String, isOpen: Boolean) {
         manualTrails[statusKey] = ManualOverride(isOpen = isOpen, setAtEpochMs = System.currentTimeMillis())
         store.saveManualOverrides("trails", manualTrails)
         _state.update { it.copy(status = mergeNow()) }
+        _state.value.previewRoute?.let { prev ->
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+        }
     }
 
     fun clearManualOverrides() {
@@ -656,6 +738,9 @@ class AppController(private val appContext: Context) {
         store.saveManualOverrides("lifts", manualLifts)
         store.saveManualOverrides("trails", manualTrails)
         _state.update { it.copy(status = mergeNow(), snackbarMessage = "Manual overrides cleared") }
+        _state.value.previewRoute?.let { prev ->
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+        }
     }
 
     fun saveWorkerUrl(url: String) {
@@ -688,6 +773,9 @@ class AppController(private val appContext: Context) {
                         status = merged,
                         statusMessage = if (silent) it.statusMessage else "Synced ${snapshot.lifts.size} lifts, ${snapshot.trails.size} trails",
                     )
+                }
+                _state.value.previewRoute?.let { prev ->
+                    previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
                 }
             } catch (e: Exception) {
                 _state.update {

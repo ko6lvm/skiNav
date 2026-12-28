@@ -11,6 +11,7 @@ import org.ko6lvm.skinav.core.feedback.MapIssueStore
 import org.ko6lvm.skinav.core.model.Difficulty
 import org.ko6lvm.skinav.core.nav.NavigatedRunRecord
 import org.ko6lvm.skinav.core.routing.CrowdLevel
+import org.ko6lvm.skinav.core.routing.RiderMode
 import org.ko6lvm.skinav.core.routing.RoutePreferences
 import org.ko6lvm.skinav.core.routing.RoutePriority
 import org.ko6lvm.skinav.core.status.ManualOverride
@@ -96,6 +97,8 @@ class LocalStore(private val context: Context) {
             .getOrDefault(RoutePriority.FASTEST),
         crowdLevel = runCatching { CrowdLevel.valueOf(prefs.getString("crowd_level", "QUIET")!!) }
             .getOrDefault(CrowdLevel.QUIET),
+        riderMode = runCatching { RiderMode.valueOf(prefs.getString("rider_mode", "SKI")!!) }
+            .getOrDefault(RiderMode.SKI),
     )
 
     fun savePreferences(p: RoutePreferences) {
@@ -107,6 +110,7 @@ class LocalStore(private val context: Context) {
             .putBoolean("allow_village_side", p.allowVillageSide)
             .putString("priority", p.priority.name)
             .putString("crowd_level", p.crowdLevel.name)
+            .putString("rider_mode", p.riderMode.name)
             .apply()
     }
 

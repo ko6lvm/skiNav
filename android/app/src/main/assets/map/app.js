@@ -65,6 +65,7 @@
   let currentClosedLifts = new Set();
   let currentAllowVillageSide = false;
   let currentRouteGeoJson = emptyFc();
+  let currentAltRouteGeoJson = emptyFc();
   let currentFlagsGeoJson = emptyFc();
   let currentSelectionGeoJson = emptyFc();
   let currentGpsFix = null;
@@ -236,6 +237,11 @@
     };
   }
 
+  function syncAltCasingForPitch() {
+    if (!map || !map.getLayer('route-alt-casing')) return;
+    map.setPaintProperty('route-alt-casing', 'line-opacity', map.getPitch() > 30 ? 0 : 0.88);
+  }
+
   function applyDynamicState() {
     if (!map) return;
     try {
@@ -245,6 +251,9 @@
     }
     map.setPadding(currentPadding);
     applyStatusToMap();
+    const altSrc = map.getSource('route-alt-src');
+    if (altSrc) altSrc.setData(currentAltRouteGeoJson);
+    syncAltCasingForPitch();
     const routeSrc = map.getSource('route-src');
     if (routeSrc) routeSrc.setData(currentRouteGeoJson);
     const selSrc = map.getSource('selection-src');
@@ -270,6 +279,21 @@
 
   function handleMapClick(e) {
     if (!map) return;
+    if (currentAltRouteGeoJson && currentAltRouteGeoJson.features && currentAltRouteGeoJson.features.length > 0) {
+      const altLayers = ['route-alt-label', 'route-alt-ski-line', 'route-alt-lift-line'].filter((id) => Boolean(map.getLayer(id)));
+      if (altLayers.length > 0) {
+        const altBbox = [
+          [e.point.x - 12, e.point.y - 12],
+          [e.point.x + 12, e.point.y + 12],
+        ];
+        const altHits = map.queryRenderedFeatures(altBbox, { layers: altLayers }) || [];
+        const altFeat = altHits.find((h) => h.properties && Number.isFinite(Number(h.properties.altIdx)));
+        if (altFeat) {
+          emitEvent({ type: 'selectAlternate', idx: Number(altFeat.properties.altIdx) });
+          return;
+        }
+      }
+    }
     const layers = [
       'pois-tier1-layer',
       'pois-tier2-layer',
@@ -394,8 +418,10 @@
     }
 
     map.on('click', handleMapClick);
+    map.on('pitch', syncAltCasingForPitch);
     map.on('rotate', () => emitCameraState(false));
     map.on('moveend', () => {
+      syncAltCasingForPitch();
       if (!isReclamping && map) {
         const c = map.getCenter();
         const z = map.getZoom();
@@ -456,6 +482,15 @@
         // Ignore if unavailable
       }
       map.easeTo({ pitch: is3d ? DEFAULT_CAMERA.pitch3d : 0, duration: snapshotMode ? 0 : 420 });
+      syncAltCasingForPitch();
+    },
+    setAltRoutes(altGeoJson) {
+      currentAltRouteGeoJson = altGeoJson && altGeoJson.features ? altGeoJson : emptyFc();
+      if (map) {
+        const src = map.getSource('route-alt-src');
+        if (src) src.setData(currentAltRouteGeoJson);
+        syncAltCasingForPitch();
+      }
     },
     setStatus(closedTrails, closedLifts, allowVillageSide) {
       currentClosedTrails = new Set(Array.isArray(closedTrails) ? closedTrails : []);

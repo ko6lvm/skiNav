@@ -302,7 +302,7 @@ async function main() {
     if (!info1 || !info1.terrainActive) {
       throw new Error(`Expected terrainActive=true in 3D Dusk, got: ${JSON.stringify(info1)}`);
     }
-    await page.screenshot({ path: path.join(outDir, '01-launch-3d-dusk.png') });
+    await page.screenshot({ path: path.join(outDir, '01-launch-3d-dusk.png'), timeout: 60000 });
     console.log('Saved 01-launch-3d-dusk.png', JSON.stringify(info1));
 
     // 2. Launch 3D Day (also verify status persists across setTheme reload)
@@ -312,7 +312,7 @@ async function main() {
       await window.SkiNavMap.waitIdle();
     });
     await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(outDir, '02-launch-3d-day.png') });
+    await page.screenshot({ path: path.join(outDir, '02-launch-3d-day.png'), timeout: 60000 });
     console.log('Saved 02-launch-3d-day.png');
 
     // 3. Summit closeup 3D Dusk (z16.4 at Mt. Reba Summit)
@@ -323,7 +323,7 @@ async function main() {
       await window.SkiNavMap.waitIdle();
     });
     await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(outDir, '03-summit-closeup-dusk.png') });
+    await page.screenshot({ path: path.join(outDir, '03-summit-closeup-dusk.png'), timeout: 60000 });
     console.log('Saved 03-summit-closeup-dusk.png');
 
     // 4. Frontside 3 Parks Day (Cub, Kodiak, Rodeo all visible simultaneously)
@@ -341,7 +341,7 @@ async function main() {
         throw new Error(`Expected park label "${needed}" in 04-parks-frontside-day.png, got: ${JSON.stringify([...renderedParks])}`);
       }
     }
-    await page.screenshot({ path: path.join(outDir, '04-parks-frontside-day.png') });
+    await page.screenshot({ path: path.join(outDir, '04-parks-frontside-day.png'), timeout: 60000 });
     console.log('Saved 04-parks-frontside-day.png', JSON.stringify(info4));
 
     // 5. Active Route Dusk (Polar Express red lift leg + Iris ski legs + exact Android CSS-px padding)
@@ -358,7 +358,7 @@ async function main() {
       throw new Error(`Expected fitRoute zoom >= 12.9 in 05-active-route-dusk.png, got: ${JSON.stringify(info5)}`);
     }
     await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(outDir, '05-active-route-dusk.png') });
+    await page.screenshot({ path: path.join(outDir, '05-active-route-dusk.png'), timeout: 60000 });
     console.log('Saved 05-active-route-dusk.png', JSON.stringify(info5));
 
     // 6. Overhead 2D Day (pitch=0)
@@ -372,7 +372,7 @@ async function main() {
       await window.SkiNavMap.waitIdle();
     });
     await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(outDir, '06-overhead-2d-day.png') });
+    await page.screenshot({ path: path.join(outDir, '06-overhead-2d-day.png'), timeout: 60000 });
     console.log('Saved 06-overhead-2d-day.png');
 
     // 7. Automated 2D & 3D zoomed-out boundary, OOB clamp, 3D dragPan & fitRoute+setPadding regression check
@@ -484,14 +484,14 @@ async function main() {
     await page.goto(`${origin}/assets/map/index.html?theme=light&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });
     await waitForUiReady(page);
     await assertExploreChrome(page, '07-ui-explore-day', 'light');
-    await page.screenshot({ path: path.join(outDir, '07-ui-explore-day.png') });
+    await page.screenshot({ path: path.join(outDir, '07-ui-explore-day.png'), timeout: 60000 });
     console.log('Saved 07-ui-explore-day.png');
 
     // 9. Full-UI Explore Dusk (08)
     await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });
     await waitForUiReady(page);
     await assertExploreChrome(page, '08-ui-explore-dusk', 'dark');
-    await page.screenshot({ path: path.join(outDir, '08-ui-explore-dusk.png') });
+    await page.screenshot({ path: path.join(outDir, '08-ui-explore-dusk.png'), timeout: 60000 });
     console.log('Saved 08-ui-explore-dusk.png');
 
     // 10. Full-UI Search overlay (09) — typo tolerance ("grizly") + Above filter badge
@@ -526,7 +526,7 @@ async function main() {
     if (!searchCheck.warnBadgeTexts.some((t) => t.includes('Above filter'))) {
       throw new Error(`09-ui-search: expected "Above filter" badge for black trail under blue cap`);
     }
-    await page.screenshot({ path: path.join(outDir, '09-ui-search.png') });
+    await page.screenshot({ path: path.join(outDir, '09-ui-search.png'), timeout: 60000 });
     console.log('Saved 09-ui-search.png');
 
     // 11. Full-UI Place Sheet (10) — non-modal sheet with selection pin focused above it
@@ -550,15 +550,17 @@ async function main() {
         viewportH: window.innerHeight,
         text: sheet ? sheet.textContent : '',
         hasPinCoords: Boolean(inspected && Number.isFinite(inspected.lon) && Number.isFinite(inspected.lat)),
+        hasTerrainStats: Boolean(sheet && sheet.querySelector('.sn-terrain-stats')),
+        hasProfileSvg: Boolean(sheet && sheet.querySelector('.sn-profile-svg')),
       };
     });
     if (placeCheck.width <= 0 || placeCheck.height <= 0 || placeCheck.top < 180) {
       throw new Error(`10-ui-place-sheet: invalid sheet geometry: ${JSON.stringify(placeCheck)}`);
     }
-    if (!placeCheck.text.includes('Grizzly Ridge') || !placeCheck.hasPinCoords) {
-      throw new Error(`10-ui-place-sheet: missing Grizzly Ridge state: ${JSON.stringify(placeCheck)}`);
+    if (!placeCheck.text.includes('Grizzly Ridge') || !placeCheck.hasPinCoords || !placeCheck.hasTerrainStats || !placeCheck.hasProfileSvg) {
+      throw new Error(`10-ui-place-sheet: missing Grizzly Ridge stats/profile state: ${JSON.stringify(placeCheck)}`);
     }
-    await page.screenshot({ path: path.join(outDir, '10-ui-place-sheet.png') });
+    await page.screenshot({ path: path.join(outDir, '10-ui-place-sheet.png'), timeout: 60000 });
     console.log('Saved 10-ui-place-sheet.png');
 
     // 12. Full-UI Directions Dusk (11) — From/To card + red lift / Iris ski route + peek sheet
@@ -580,19 +582,35 @@ async function main() {
       const sheet = document.querySelector('.sn-sheet[data-sheet="directions"]');
       const cr = card ? card.getBoundingClientRect() : null;
       const sr = sheet ? sheet.getBoundingClientRect() : null;
-      const pr = window.SkiNavMock.getState().previewRoute;
+      const st = window.SkiNavMock.getState();
+      const pr = st.previewRoute;
       return {
         cardOk: Boolean(cr && cr.width > 0 && cr.height > 0),
         sheetOk: Boolean(sr && sr.width > 0 && sr.height > 0),
         liftCount: pr ? pr.liftCount : 0,
         stepCount: pr && Array.isArray(pr.steps) ? pr.steps.length : 0,
+        altCount: Array.isArray(st.previewAlternates) ? st.previewAlternates.length : 0,
+        hasTerrainStats: Boolean(sheet && sheet.querySelector('.sn-terrain-stats')),
       };
     });
-    if (!dirCheck.cardOk || !dirCheck.sheetOk || dirCheck.liftCount < 1 || dirCheck.stepCount < 2) {
+    if (!dirCheck.cardOk || !dirCheck.sheetOk || dirCheck.liftCount < 1 || dirCheck.stepCount < 2 || dirCheck.altCount < 1 || !dirCheck.hasTerrainStats) {
       throw new Error(`11-ui-directions-dusk: invalid directions state: ${JSON.stringify(dirCheck)}`);
     }
-    await page.screenshot({ path: path.join(outDir, '11-ui-directions-dusk.png') });
+    await page.screenshot({ path: path.join(outDir, '11-ui-directions-dusk.png'), timeout: 60000 });
     console.log('Saved 11-ui-directions-dusk.png');
+
+    // Verify expanded Directions shows inline route elevation/steepness SVG profile
+    const dirExpandedCheck = await page.evaluate(() => {
+      window.SkiNavUI.openStateForTest('directions', { expanded: true });
+      const sheet = document.querySelector('.sn-sheet[data-sheet="directions"]');
+      return {
+        hasRouteSvg: Boolean(sheet && sheet.querySelector('.sn-profile-svg.is-route')),
+        altRows: sheet ? sheet.querySelectorAll('.sn-alt-row').length : 0,
+      };
+    });
+    if (!dirExpandedCheck.hasRouteSvg || dirExpandedCheck.altRows < 1) {
+      throw new Error(`11-ui-directions-dusk expanded check failed: ${JSON.stringify(dirExpandedCheck)}`);
+    }
 
     // 13. Full-UI Active Nav Dusk (12) — maneuver card + Recenter pill + ETA / closing-time bar
     await page.evaluate(async () => {
@@ -628,7 +646,7 @@ async function main() {
     if (!navCheck.etaSub.includes('Arrive') || !navCheck.etaSub.includes('lifts close')) {
       throw new Error(`12-ui-active-nav-dusk: missing closing-time ETA text: "${navCheck.etaSub}"`);
     }
-    await page.screenshot({ path: path.join(outDir, '12-ui-active-nav-dusk.png') });
+    await page.screenshot({ path: path.join(outDir, '12-ui-active-nav-dusk.png'), timeout: 60000 });
     console.log('Saved 12-ui-active-nav-dusk.png');
 
     // 14. 3D pitched East view (13) — reproduces user screenshot orientation (no clipping)
@@ -639,7 +657,7 @@ async function main() {
       await window.SkiNavMap.waitIdle();
     });
     await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(outDir, '13-3d-pitched-east-no-clip.png') });
+    await page.screenshot({ path: path.join(outDir, '13-3d-pitched-east-no-clip.png'), timeout: 60000 });
     console.log('Saved 13-3d-pitched-east-no-clip.png');
 
     // Verify 0% flat #242D3A snow-bg clipping across all 4 cardinal/diagonal pitched 3D views (ui=0)

@@ -2,9 +2,22 @@ package org.ko6lvm.skinav.core.routing
 
 import org.ko6lvm.skinav.core.model.*
 import org.ko6lvm.skinav.core.status.MergedStatus
+import org.ko6lvm.skinav.core.status.StatusFreshness
 import java.time.*
 import java.util.PriorityQueue
+import kotlin.math.atan
+import kotlin.math.atan2
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+enum class RiderMode(val label: String) {
+    SKI("Skier"),
+    BOARD("Boarder"),
+}
 
 enum class RoutePriority(val label: String) {
     FASTEST("Fastest"),
@@ -26,6 +39,7 @@ data class RoutePreferences(
     val allowVillageSide: Boolean = false,
     val priority: RoutePriority = RoutePriority.FASTEST,
     val crowdLevel: CrowdLevel = CrowdLevel.QUIET,
+    val riderMode: RiderMode = RiderMode.SKI,
 )
 
 enum class ClosingWarningLevel {
@@ -70,6 +84,29 @@ data class NavStep(
     val maneuverPoint: LatLon,
 )
 
+data class RouteTerrainStats(
+    val verticalDropM: Double,
+    val skiDistanceM: Double,
+    val avgGradeDeg: Double,
+    val steepestDeg: Double,
+    val steepestName: String?,
+    val flatM: Double,
+    val flatPct: Int,
+)
+
+data class RouteProfileLeg(
+    val kind: String,
+    val name: String,
+    val stepIndex: Int,
+    val startEleM: Double,
+    val endEleM: Double,
+    val distanceM: Double,
+    val durationSec: Double,
+    val stepM: Double,
+    val elevationsM: List<Double>,
+    val gradesDeg: List<Double>,
+)
+
 data class SkiRoute(
     val startNodeId: String,
     val destinationNodeId: String,
@@ -84,14 +121,82 @@ data class SkiRoute(
     val maxDifficulty: Difficulty?,
     val usesVillageSide: Boolean,
     val closingWarning: ClosingWarning,
+    val routeId: String = "",
+    val terrainStats: RouteTerrainStats? = null,
+    val profileLegs: List<RouteProfileLeg> = emptyList(),
+)
+
+data class RouteAlternativeSummary(
+    val id: String,
+    val route: SkiRoute,
+    val badges: List<String>,
+    val via: String,
+    val deltaSec: Int,
 )
 
 object SkiRouter {
     private const val LIFT_BOARDING_OVERHEAD_SEC = 60.0
     private const val TINY_LIFT_PASSTHROUGH_PENALTY_SEC = 300.0
     private const val TINY_LIFT_MIN_VERTICAL_M = 15.0
+    private const val MOMENTUM_CARRY_M = 40.0
+    private const val BOARD_UNSTRAP_SEC = 25.0
+    private val LABEL_MULT_ANCHORS = doubleArrayOf(1.0, 1.9, 4.5, 8.5)
 
     private data class PQItem(val nodeId: String, val cost: Double, val realSec: Double)
+
+    fun computeRouteId(edgeIds: List<String>): String {
+        val joined = edgeIds.joinToString(",")
+        var h = 0x811c9dc5.toInt()
+        for (i in 0 until joined.length) {
+            h = h xor joined[i].code
+            h *= 0x01000193
+        }
+        return String.format("%08x", h)
+    }
+
+    private fun nominalPitchPct(diff: Difficulty?): Double = when (diff ?: Difficulty.BLUE) {
+        Difficulty.GREEN -> 16.0
+        Difficulty.BLUE -> 23.0
+        Difficulty.BLACK -> 42.0
+        Difficulty.DOUBLE_BLACK -> 57.0
+    }
+
+    private fun baseTrailSpeedMps(diff: Difficulty?): Double = when (diff ?: Difficulty.BLUE) {
+        Difficulty.GREEN -> 5.5
+        Difficulty.BLUE -> 8.5
+        Difficulty.BLACK -> 7.5
+        Difficulty.DOUBLE_BLACK -> 6.0
+    }
+
+    private fun pitchPct(edge: GraphEdge): Double {
+        if (!edge.gradeReliable) return nominalPitchPct(edge.difficulty)
+        val raw = max(edge.steep30Pct ?: 0.0, max(edge.avgGradePct, edge.maxGradePct))
+        return if (raw > 0.0) raw else nominalPitchPct(edge.difficulty)
+    }
+
+    private fun downPct(edge: GraphEdge): Double =
+        if (edge.eleDeltaM <= 0.0) edge.avgGradePct else -edge.avgGradePct
+
+    private fun flatThresholdPct(riderMode: RiderMode): Double =
+        if (riderMode == RiderMode.BOARD) 7.0 else 4.0
+
+    private fun vFlatMps(riderMode: RiderMode): Double =
+        if (riderMode == RiderMode.BOARD) 1.3 else 2.5
+
+    private fun flatDistM(edge: GraphEdge, riderMode: RiderMode): Double {
+        val pre = if (riderMode == RiderMode.BOARD) edge.flatBoardM else edge.flatSkiM
+        if (pre != null) return pre
+        return if (downPct(edge) < flatThresholdPct(riderMode)) edge.lengthM else 0.0
+    }
+
+    private fun labelMultiplier(skillRank: Double): Double {
+        val clamped = skillRank.coerceIn(1.0, 4.0)
+        val lo = clamped.toInt().coerceIn(1, 3)
+        val frac = clamped - lo
+        val a = ln(LABEL_MULT_ANCHORS[lo - 1])
+        val b = ln(LABEL_MULT_ANCHORS[lo])
+        return exp(a + (b - a) * frac)
+    }
 
     fun resolveDefaultStart(
         graph: ResortGraph,
@@ -117,6 +222,240 @@ object SkiRouter {
         startLabelOverride: String? = null,
         destinationLabelOverride: String? = null,
     ): SkiRoute? {
+        if (prefs.priority == RoutePriority.EASIEST && startNodeId != destinationNodeId) {
+            return findAlternatives(
+                graph = graph,
+                startNodeId = startNodeId,
+                destinationNodeId = destinationNodeId,
+                prefs = prefs,
+                status = status,
+                nowEpochMs = nowEpochMs,
+                maxRoutes = 3,
+                startLabelOverride = startLabelOverride,
+                destinationLabelOverride = destinationLabelOverride,
+            ).firstOrNull()?.route
+        }
+        return findRouteInternal(
+            graph = graph,
+            startNodeId = startNodeId,
+            destinationNodeId = destinationNodeId,
+            prefs = prefs,
+            status = status,
+            nowEpochMs = nowEpochMs,
+            startLabelOverride = startLabelOverride,
+            destinationLabelOverride = destinationLabelOverride,
+            edgePenalties = emptyMap(),
+            bannedLiftIds = emptySet(),
+        )
+    }
+
+    fun findAlternatives(
+        graph: ResortGraph,
+        startNodeId: String,
+        destinationNodeId: String,
+        prefs: RoutePreferences,
+        status: MergedStatus,
+        nowEpochMs: Long,
+        maxRoutes: Int = 3,
+        startLabelOverride: String? = null,
+        destinationLabelOverride: String? = null,
+    ): List<RouteAlternativeSummary> {
+        val best = findRouteInternal(
+            graph = graph,
+            startNodeId = startNodeId,
+            destinationNodeId = destinationNodeId,
+            prefs = prefs,
+            status = status,
+            nowEpochMs = nowEpochMs,
+            startLabelOverride = startLabelOverride,
+            destinationLabelOverride = destinationLabelOverride,
+            edgePenalties = emptyMap(),
+            bannedLiftIds = emptySet(),
+        ) ?: return emptyList()
+        if (best.edgeIds.isEmpty() || maxRoutes <= 1) {
+            return listOf(
+                RouteAlternativeSummary(
+                    id = best.routeId,
+                    route = best,
+                    badges = listOf("Fastest"),
+                    via = pickViaLabel(graph, best, null),
+                    deltaSec = 0,
+                )
+            )
+        }
+
+        val candidates = ArrayList<SkiRoute>()
+        val seenIds = HashSet<String>()
+        fun addCandidate(r: SkiRoute?) {
+            if (r != null && r.edgeIds.isNotEmpty() && seenIds.add(r.routeId)) {
+                candidates.add(r)
+            }
+        }
+        addCandidate(best)
+
+        // 1. Seed with the other 2 routing priorities
+        for (otherPrio in RoutePriority.entries) {
+            if (otherPrio == prefs.priority) continue
+            addCandidate(
+                findRouteInternal(
+                    graph, startNodeId, destinationNodeId,
+                    prefs.copy(priority = otherPrio), status, nowEpochMs,
+                    startLabelOverride, destinationLabelOverride,
+                    emptyMap(), emptySet(),
+                )
+            )
+        }
+
+        // 2. Lift-ban candidates for each lift used in best
+        val bestLifts = best.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }.distinct()
+        for (liftId in bestLifts) {
+            addCandidate(
+                findRouteInternal(
+                    graph, startNodeId, destinationNodeId,
+                    prefs, status, nowEpochMs,
+                    startLabelOverride, destinationLabelOverride,
+                    emptyMap(), setOf(liftId),
+                )
+            )
+        }
+
+        // 3. Iterative edge-penalty candidates (x1.6 on trail + lift edges of last candidate)
+        val penalties = HashMap<String, Double>()
+        var lastRoute = best
+        repeat(3) {
+            for (eid in lastRoute.edgeIds) {
+                val e = graph.edgesById[eid] ?: continue
+                if (e.kind == EdgeKind.TRAIL || e.kind == EdgeKind.BOWL_CONNECTOR || e.kind == EdgeKind.LIFT) {
+                    penalties[eid] = (penalties[eid] ?: 1.0) * 1.6
+                }
+            }
+            val next = findRouteInternal(
+                graph, startNodeId, destinationNodeId,
+                prefs, status, nowEpochMs,
+                startLabelOverride, destinationLabelOverride,
+                penalties, emptySet(),
+            )
+            if (next != null) {
+                addCandidate(next)
+                lastRoute = next
+            }
+        }
+
+        // Filter candidates by time bound and true distinctness
+        val maxAllowedSec = best.totalDurationSec * 1.4 + 120.0
+        val accepted = ArrayList<SkiRoute>()
+        accepted.add(best)
+        for (cand in candidates) {
+            if (accepted.size >= maxRoutes) break
+            if (cand.routeId == best.routeId) continue
+            if (cand.totalDurationSec > maxAllowedSec) continue
+            if (accepted.all { isDistinctRoute(graph, it, cand) }) {
+                accepted.add(cand)
+            }
+        }
+
+        // For EASIEST, choose argmin(easiestScore) across accepted candidates so the primary
+        // never picks a steeper crux than an alternate it displays (or flips on reroute).
+        val ordered = if (prefs.priority == RoutePriority.EASIEST) {
+            accepted.sortedWith(compareBy({ easiestScore(it) }, { it.totalDurationSec }, { it.routeId }))
+        } else {
+            val primary = accepted.first()
+            val rest = accepted.drop(1).sortedWith(
+                when (prefs.priority) {
+                    RoutePriority.FASTEST -> compareBy({ it.totalDurationSec }, { it.liftCount }, { it.routeId })
+                    RoutePriority.FEWEST_LIFTS -> compareBy({ it.liftCount }, { it.totalDurationSec }, { it.routeId })
+                    RoutePriority.EASIEST -> compareBy({ easiestScore(it) }, { it.totalDurationSec }, { it.routeId })
+                }
+            )
+            listOf(primary) + rest
+        }
+        val primary = ordered.first()
+
+        // Assign metric-derived badges (never seed labels)
+        val minTime = ordered.minOf { it.totalDurationSec }
+        val minLifts = ordered.minOf { it.liftCount }
+        val minEasy = ordered.minOf { easiestScore(it) }
+        val baseTime = ordered.first().totalDurationSec
+
+        return ordered.map { r ->
+            val badges = ArrayList<String>()
+            if (r.totalDurationSec <= minTime + 1.0) badges.add("Fastest")
+            if (easiestScore(r) <= minEasy + 1e-6 && (ordered.size == 1 || badges.isEmpty() || minEasy < ordered.maxOf { easiestScore(it) } - 1e-6)) {
+                if ("Easiest" !in badges) badges.add("Easiest")
+            }
+            if (r.liftCount == minLifts && ordered.any { it.liftCount > minLifts }) {
+                if ("Fewest lifts" !in badges) badges.add("Fewest lifts")
+            }
+            RouteAlternativeSummary(
+                id = r.routeId,
+                route = r,
+                badges = badges,
+                via = pickViaLabel(graph, r, if (r.routeId == primary.routeId) ordered.getOrNull(1) else primary),
+                deltaSec = (r.totalDurationSec - baseTime).roundToInt(),
+            )
+        }
+    }
+
+    private fun easiestScore(route: SkiRoute): Double {
+        val maxRank = route.maxDifficulty?.rank ?: 1
+        val steep = route.terrainStats?.steepestDeg ?: 0.0
+        val flatPct = route.terrainStats?.flatPct ?: 0
+        return maxRank * 100.0 + steep * 2.0 + flatPct * 0.5
+    }
+
+    private fun isDistinctRoute(graph: ResortGraph, a: SkiRoute, b: SkiRoute): Boolean {
+        val liftsA = a.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }
+        val liftsB = b.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }
+        if (liftsA != liftsB) return true
+
+        val trailEdgesA = a.edgeIds.mapNotNull { graph.edgesById[it] }
+            .filter { it.kind == EdgeKind.TRAIL || it.kind == EdgeKind.BOWL_CONNECTOR }
+        val trailEdgesB = b.edgeIds.mapNotNull { graph.edgesById[it] }
+            .filter { it.kind == EdgeKind.TRAIL || it.kind == EdgeKind.BOWL_CONNECTOR }
+        val lenA = trailEdgesA.sumOf { it.lengthM }
+        val lenB = trailEdgesB.sumOf { it.lengthM }
+        if (lenA < 1.0 && lenB < 1.0) return false
+        val setA = trailEdgesA.map { it.id }.toSet()
+        val setB = trailEdgesB.map { it.id }.toSet()
+        val shared = trailEdgesA.filter { it.id in setB }.sumOf { it.lengthM }
+        val overlapA = if (lenA > 0.0) shared / lenA else 1.0
+        val overlapB = if (lenB > 0.0) shared / lenB else 1.0
+        return overlapA < 0.60 && overlapB < 0.60
+    }
+
+    private fun pickViaLabel(graph: ResortGraph, route: SkiRoute, compareTo: SkiRoute?): String {
+        val otherEdges = compareTo?.edgeIds?.toSet().orEmpty()
+        val trailLens = LinkedHashMap<String, Double>()
+        val allTrailLens = LinkedHashMap<String, Double>()
+        for (eid in route.edgeIds) {
+            val e = graph.edgesById[eid] ?: continue
+            if (e.kind == EdgeKind.TRAIL || e.kind == EdgeKind.BOWL_CONNECTOR) {
+                allTrailLens[e.name] = (allTrailLens[e.name] ?: 0.0) + e.lengthM
+                if (eid !in otherEdges) {
+                    trailLens[e.name] = (trailLens[e.name] ?: 0.0) + e.lengthM
+                }
+            }
+        }
+        val uniqueBest = trailLens.entries.filter { it.value >= 100.0 }.maxByOrNull { it.value }
+        if (uniqueBest != null) return uniqueBest.key
+        val anyBest = allTrailLens.entries.maxByOrNull { it.value }
+        if (anyBest != null) return anyBest.key
+        val liftName = route.edgeIds.mapNotNull { graph.edgesById[it] }.firstOrNull { it.kind == EdgeKind.LIFT }?.name
+        return liftName ?: "Direct"
+    }
+
+    private fun findRouteInternal(
+        graph: ResortGraph,
+        startNodeId: String,
+        destinationNodeId: String,
+        prefs: RoutePreferences,
+        status: MergedStatus,
+        nowEpochMs: Long,
+        startLabelOverride: String?,
+        destinationLabelOverride: String?,
+        edgePenalties: Map<String, Double>,
+        bannedLiftIds: Set<String>,
+    ): SkiRoute? {
         if (startNodeId !in graph.nodes || destinationNodeId !in graph.nodes) return null
         val startLabel = startLabelOverride ?: graph.nodeLabel(startNodeId)
         val destLabel = destinationLabelOverride ?: graph.nodeLabel(destinationNodeId)
@@ -139,10 +478,13 @@ object SkiRouter {
                 maxDifficulty = null,
                 usesVillageSide = false,
                 closingWarning = ClosingWarning(ClosingWarningLevel.NONE, null, null, null, null, null, ""),
+                routeId = computeRouteId(emptyList()),
+                terrainStats = RouteTerrainStats(0.0, 0.0, 0.0, 0.0, null, 0.0, 0),
+                profileLegs = emptyList(),
             )
         }
 
-        val pq = PriorityQueue<PQItem>(compareBy { it.cost })
+        val pq = PriorityQueue<PQItem>(compareBy<PQItem>({ it.cost }, { it.nodeId }))
         val bestCost = HashMap<String, Double>()
         val bestTime = HashMap<String, Double>()
         val prev = HashMap<String, Pair<String, GraphEdge>>()
@@ -161,9 +503,10 @@ object SkiRouter {
             if (cur.cost > (bestCost[cur.nodeId] ?: Double.POSITIVE_INFINITY)) continue
 
             for (e in graph.outgoing[cur.nodeId].orEmpty()) {
+                if (e.kind == EdgeKind.LIFT && e.liftId != null && e.liftId in bannedLiftIds) continue
                 if (!isEdgeAllowed(e, prefs, status)) continue
-                val realSec = estimateEdgeSec(e, prefs.crowdLevel)
-                val weighted = edgeCost(graph, e, realSec, prefs.priority, destinationNodeId)
+                val realSec = estimateEdgeSec(e, prefs.crowdLevel, prefs.riderMode)
+                val weighted = edgeCost(graph, e, realSec, prefs, status, destinationNodeId, edgePenalties)
                 val nextCost = cur.cost + weighted
                 if (nextCost < (bestCost[e.to] ?: Double.POSITIVE_INFINITY)) {
                     bestCost[e.to] = nextCost
@@ -194,20 +537,23 @@ object SkiRouter {
             }
         }
 
-        val steps = buildNavSteps(graph, pathEdges, startLabel, destLabel, prefs.crowdLevel)
+        val edgeIds = pathEdges.map { it.id }
+        val steps = buildNavSteps(graph, pathEdges, startLabel, destLabel, prefs.crowdLevel, prefs.riderMode)
         val totalDist = pathEdges.sumOf { it.lengthM }
-        val totalSec = pathEdges.sumOf { estimateEdgeSec(it, prefs.crowdLevel) }
+        val totalSec = pathEdges.sumOf { estimateEdgeSec(it, prefs.crowdLevel, prefs.riderMode) }
         val liftCount = pathEdges.count { it.kind == EdgeKind.LIFT }
         val maxDiff = pathEdges.mapNotNull { it.difficulty }.maxByOrNull { it.rank }
         val usesVillageSide = pathEdges.any { it.isVillageSide }
-        val closingWarning = evaluateClosingWarning(graph, pathEdges, prefs.crowdLevel, nowEpochMs)
+        val closingWarning = evaluateClosingWarning(graph, pathEdges, prefs.crowdLevel, prefs.riderMode, nowEpochMs)
+        val terrainStats = computeTerrainStats(pathEdges, prefs.riderMode)
+        val profileLegs = buildProfileLegs(graph, pathEdges, steps, prefs.crowdLevel, prefs.riderMode)
 
         return SkiRoute(
             startNodeId = startNodeId,
             destinationNodeId = destinationNodeId,
             startLabel = startLabel,
             destinationLabel = destLabel,
-            edgeIds = pathEdges.map { it.id },
+            edgeIds = edgeIds,
             polyline = polyline,
             steps = steps,
             totalDistanceM = totalDist,
@@ -216,6 +562,9 @@ object SkiRouter {
             maxDifficulty = maxDiff,
             usesVillageSide = usesVillageSide,
             closingWarning = closingWarning,
+            routeId = computeRouteId(edgeIds),
+            terrainStats = terrainStats,
+            profileLegs = profileLegs,
         )
     }
 
@@ -240,7 +589,10 @@ object SkiRouter {
         return true
     }
 
-    fun estimateEdgeSec(edge: GraphEdge, crowdLevel: CrowdLevel): Double = when (edge.kind) {
+    fun estimateEdgeSec(edge: GraphEdge, crowdLevel: CrowdLevel): Double =
+        estimateEdgeSec(edge, crowdLevel, RiderMode.SKI)
+
+    fun estimateEdgeSec(edge: GraphEdge, crowdLevel: CrowdLevel, riderMode: RiderMode): Double = when (edge.kind) {
         EdgeKind.LIFT -> (edge.durationSec ?: (edge.lengthM / 2.2)) + crowdLevel.waitSec
         EdgeKind.WALK -> {
             val speed = when {
@@ -256,16 +608,36 @@ object SkiRouter {
                 edge.eleDeltaM <= 0.5 -> 2.2
                 else -> 1.4
             }
-            max(4.0, edge.lengthM / speed)
+            var t = max(4.0, edge.lengthM / speed)
+            if (riderMode == RiderMode.BOARD && edge.eleDeltaM > 8.0 && edge.lengthM > 50.0) {
+                t += BOARD_UNSTRAP_SEC
+            }
+            t
         }
         EdgeKind.TRAIL, EdgeKind.BOWL_CONNECTOR -> {
-            val speed = when (edge.difficulty ?: Difficulty.BLUE) {
-                Difficulty.GREEN -> 5.5
-                Difficulty.BLUE -> 8.5
-                Difficulty.BLACK -> 7.5
-                Difficulty.DOUBLE_BLACK -> 6.0
+            val pPct = pitchPct(edge)
+            val dPct = downPct(edge)
+            val flatThresh = flatThresholdPct(riderMode)
+            val vFlat = vFlatMps(riderMode)
+            val vBase = baseTrailSpeedMps(edge.difficulty)
+            val vNom = vBase * if (edge.gradeReliable && pPct > 45.0) 0.82 else 1.0
+            val vSlope = when {
+                dPct >= 10.0 -> vNom
+                dPct >= flatThresh -> max(vFlat, vNom * (dPct - flatThresh) / (10.0 - flatThresh))
+                else -> vFlat
             }
-            max(4.0, edge.lengthM / speed)
+            val tSlope = min(MOMENTUM_CARRY_M, edge.lengthM) / vNom + max(0.0, edge.lengthM - MOMENTUM_CARRY_M) / vSlope
+            val fDist = flatDistM(edge, riderMode)
+            val effFlat = max(0.0, fDist - MOMENTUM_CARRY_M)
+            val tFlat = max(0.0, edge.lengthM - effFlat) / vNom + effFlat / vFlat
+            var t = max(tSlope, tFlat)
+            if (riderMode == RiderMode.BOARD && edge.gradeReliable && edge.eleDeltaM > 1.5) {
+                t += BOARD_UNSTRAP_SEC
+            }
+            if (edge.isCatTrack) {
+                t *= if (riderMode == RiderMode.BOARD) 1.25 else 1.12
+            }
+            max(4.0, t)
         }
     }
 
@@ -273,8 +645,10 @@ object SkiRouter {
         graph: ResortGraph,
         edge: GraphEdge,
         realSec: Double,
-        priority: RoutePriority,
+        prefs: RoutePreferences,
+        status: MergedStatus,
         destinationNodeId: String,
+        edgePenalties: Map<String, Double>,
     ): Double {
         var base = max(0.5, realSec)
         if (edge.kind == EdgeKind.LIFT) {
@@ -287,28 +661,200 @@ object SkiRouter {
                 base += TINY_LIFT_PASSTHROUGH_PENALTY_SEC
             }
         }
-        return when (priority) {
+        if (edge.kind == EdgeKind.TRAIL || edge.kind == EdgeKind.BOWL_CONNECTOR) {
+            val effFlat = max(0.0, flatDistM(edge, prefs.riderMode) - MOMENTUM_CARRY_M)
+            if (effFlat > 0.0) {
+                val flatWeight = if (prefs.riderMode == RiderMode.BOARD) 0.45 else 0.25
+                base *= 1.0 + flatWeight * min(1.0, effFlat / max(1.0, edge.lengthM))
+            }
+        }
+        val prioritized = when (prefs.priority) {
             RoutePriority.FASTEST -> base
             RoutePriority.FEWEST_LIFTS -> if (edge.kind == EdgeKind.LIFT) base + 900.0 else base
             RoutePriority.EASIEST -> when (edge.kind) {
                 EdgeKind.LIFT, EdgeKind.WALK -> base
                 else -> {
-                    val mult = when (edge.difficulty ?: Difficulty.BLUE) {
-                        Difficulty.GREEN -> 1.0
-                        Difficulty.BLUE -> 1.9
-                        Difficulty.BLACK -> 4.5
-                        Difficulty.DOUBLE_BLACK -> 8.5
+                    val rank = edge.skillRank ?: (edge.difficulty ?: Difficulty.BLUE).rank.toDouble()
+                    val labelM = labelMultiplier(rank)
+                    val steep = if (edge.kind == EdgeKind.TRAIL || edge.kind == EdgeKind.BOWL_CONNECTOR) {
+                        val pPct = pitchPct(edge)
+                        1.0 + max(0.0, (pPct - 22.0) / 10.0).pow(2)
+                    } else {
+                        1.0
                     }
-                    base * mult
+                    var mult = max(labelM, steep)
+                    if (edge.isMogul) mult *= 1.4
+                    if (edge.isNarrow) mult *= 1.25
+                    if (edge.isGlade) mult *= 1.3
+                    if (edge.isBowl) mult *= 1.15
+                    if (prefs.riderMode == RiderMode.BOARD && edge.isCatTrack) mult *= 1.2
+                    val key = edge.statusKey ?: edge.trailId
+                    if (status.freshness == StatusFreshness.FRESH &&
+                        status.groomedTrails.isNotEmpty() &&
+                        key != null &&
+                        key in status.groomedTrails
+                    ) {
+                        mult = 1.0 + (mult - 1.0) * 0.75
+                    }
+                    base * min(30.0, mult)
                 }
             }
         }
+        return prioritized * (edgePenalties[edge.id] ?: 1.0)
+    }
+
+    fun computeTerrainStats(edges: List<GraphEdge>, riderMode: RiderMode): RouteTerrainStats {
+        var vertDrop = 0.0
+        var skiDist = 0.0
+        var flatM = 0.0
+        var steepestDeg = 0.0
+        var steepestName: String? = null
+        val skiEdges = edges.filter { it.kind == EdgeKind.TRAIL || it.kind == EdgeKind.BOWL_CONNECTOR }
+        val steepCandidates = skiEdges.filter { it.lengthM >= 30.0 }.ifEmpty { skiEdges }
+
+        for (e in skiEdges) {
+            skiDist += e.lengthM
+            if (e.eleDeltaM < 0.0) vertDrop += -e.eleDeltaM
+            flatM += flatDistM(e, riderMode)
+        }
+        for (e in steepCandidates) {
+            val rawPct = e.steep30Pct ?: max(e.avgGradePct, e.maxGradePct)
+            val deg = Math.toDegrees(atan(max(0.0, rawPct) / 100.0))
+            if (deg > steepestDeg) {
+                steepestDeg = deg
+                steepestName = e.name
+            }
+        }
+        val avgDeg = if (skiDist > 1.0) Math.toDegrees(atan2(vertDrop, skiDist)) else 0.0
+        val flatPct = if (skiDist > 1.0) ((flatM / skiDist) * 100.0).roundToInt().coerceIn(0, 100) else 0
+        return RouteTerrainStats(
+            verticalDropM = (vertDrop * 10.0).roundToInt() / 10.0,
+            skiDistanceM = (skiDist * 10.0).roundToInt() / 10.0,
+            avgGradeDeg = (avgDeg * 10.0).roundToInt() / 10.0,
+            steepestDeg = (steepestDeg * 10.0).roundToInt() / 10.0,
+            steepestName = steepestName,
+            flatM = (flatM * 10.0).roundToInt() / 10.0,
+            flatPct = flatPct,
+        )
+    }
+
+    private fun buildProfileLegs(
+        graph: ResortGraph,
+        edges: List<GraphEdge>,
+        steps: List<NavStep>,
+        crowdLevel: CrowdLevel,
+        riderMode: RiderMode,
+    ): List<RouteProfileLeg> {
+        val edgeToStep = HashMap<String, Int>()
+        for (s in steps) {
+            for (eid in s.edgeIds) edgeToStep[eid] = s.stepIndex
+        }
+
+        val legs = ArrayList<RouteProfileLeg>()
+        var skiEdges = ArrayList<GraphEdge>()
+
+        fun flushSkiLeg() {
+            if (skiEdges.isEmpty()) return
+            val first = skiEdges.first()
+            val last = skiEdges.last()
+            val rawEles = ArrayList<Double>()
+            val rawGrades = ArrayList<Double>()
+            var totalDist = 0.0
+            var totalDur = 0.0
+
+            for (e in skiEdges) {
+                totalDist += e.lengthM
+                totalDur += estimateEdgeSec(e, crowdLevel, riderMode)
+                if (e.profDm.isNotEmpty() && e.profStepM != null && e.profStartEleM != null) {
+                    var curEle = e.profStartEleM
+                    if (rawEles.isEmpty()) rawEles.add(curEle)
+                    val stM = max(1.0, e.profStepM)
+                    for (dInt in e.profDm) {
+                        val deltaM = dInt / 10.0
+                        curEle += deltaM
+                        val downDeg = Math.toDegrees(atan2(-deltaM, stM))
+                        rawEles.add(curEle)
+                        rawGrades.add(downDeg)
+                    }
+                } else {
+                    val sEle = graph.nodes[e.from]?.eleM ?: rawEles.lastOrNull() ?: 0.0
+                    val eEle = graph.nodes[e.to]?.eleM ?: (sEle + e.eleDeltaM)
+                    if (rawEles.isEmpty()) rawEles.add(sEle)
+                    val downDeg = if (e.lengthM > 1.0) Math.toDegrees(atan2(sEle - eEle, e.lengthM)) else 0.0
+                    rawEles.add(eEle)
+                    rawGrades.add(downDeg)
+                }
+            }
+
+            // Downsample gracefully so each ski leg stays compact (<= 48 segments)
+            val segCount = rawGrades.size
+            val stride = max(1, (segCount + 47) / 48)
+            val elesOut = ArrayList<Double>()
+            val gradesOut = ArrayList<Double>()
+            elesOut.add(((rawEles.first() * 10.0).roundToInt()) / 10.0)
+            var idx = 0
+            while (idx < segCount) {
+                val endIdx = min(segCount, idx + stride)
+                var sumG = 0.0
+                for (k in idx until endIdx) sumG += rawGrades[k]
+                val avgG = sumG / max(1, endIdx - idx)
+                elesOut.add(((rawEles[endIdx] * 10.0).roundToInt()) / 10.0)
+                gradesOut.add(((avgG * 10.0).roundToInt()) / 10.0)
+                idx = endIdx
+            }
+
+            val stepM = if (gradesOut.isNotEmpty()) totalDist / gradesOut.size else totalDist
+            val firstMapped = skiEdges.firstOrNull { it.id in edgeToStep } ?: first
+            val displayEdge = skiEdges.firstOrNull { it.kind != EdgeKind.CONNECTOR } ?: firstMapped
+            legs.add(
+                RouteProfileLeg(
+                    kind = "ski",
+                    name = displayEdge.name,
+                    stepIndex = edgeToStep[firstMapped.id] ?: 0,
+                    startEleM = elesOut.first(),
+                    endEleM = elesOut.last(),
+                    distanceM = (totalDist * 10.0).roundToInt() / 10.0,
+                    durationSec = (totalDur * 10.0).roundToInt() / 10.0,
+                    stepM = (stepM * 10.0).roundToInt() / 10.0,
+                    elevationsM = elesOut,
+                    gradesDeg = gradesOut,
+                )
+            )
+            skiEdges = ArrayList()
+        }
+
+        for (e in edges) {
+            if (e.kind == EdgeKind.LIFT) {
+                flushSkiLeg()
+                val sEle = graph.nodes[e.from]?.eleM ?: 0.0
+                val eEle = graph.nodes[e.to]?.eleM ?: (sEle + e.eleDeltaM)
+                legs.add(
+                    RouteProfileLeg(
+                        kind = "lift",
+                        name = e.name,
+                        stepIndex = edgeToStep[e.id] ?: 0,
+                        startEleM = (sEle * 10.0).roundToInt() / 10.0,
+                        endEleM = (eEle * 10.0).roundToInt() / 10.0,
+                        distanceM = (e.lengthM * 10.0).roundToInt() / 10.0,
+                        durationSec = (estimateEdgeSec(e, crowdLevel, riderMode) * 10.0).roundToInt() / 10.0,
+                        stepM = (e.lengthM * 10.0).roundToInt() / 10.0,
+                        elevationsM = listOf((sEle * 10.0).roundToInt() / 10.0, (eEle * 10.0).roundToInt() / 10.0),
+                        gradesDeg = emptyList(),
+                    )
+                )
+            } else {
+                skiEdges.add(e)
+            }
+        }
+        flushSkiLeg()
+        return legs
     }
 
     private fun evaluateClosingWarning(
         graph: ResortGraph,
         edges: List<GraphEdge>,
         crowdLevel: CrowdLevel,
+        riderMode: RiderMode,
         nowEpochMs: Long,
     ): ClosingWarning {
         val zone = runCatching { ZoneId.of(graph.manifest.timezone) }.getOrDefault(ZoneId.of("America/Los_Angeles"))
@@ -347,7 +893,7 @@ object SkiRouter {
                     }
                 }
             }
-            elapsedSec += estimateEdgeSec(e, crowdLevel)
+            elapsedSec += estimateEdgeSec(e, crowdLevel, riderMode)
         }
 
         return worst ?: ClosingWarning(ClosingWarningLevel.NONE, null, null, null, closeStr, null, "")
@@ -359,6 +905,7 @@ object SkiRouter {
         startLabel: String,
         destLabel: String,
         crowdLevel: CrowdLevel,
+        riderMode: RiderMode,
     ): List<NavStep> {
         val grouped = ArrayList<MutableList<GraphEdge>>()
         for (e in edges) {
@@ -387,7 +934,7 @@ object SkiRouter {
             val first = grp.first()
             val last = grp.last()
             val dist = grp.sumOf { it.lengthM }
-            val dur = grp.sumOf { estimateEdgeSec(it, crowdLevel) }
+            val dur = grp.sumOf { estimateEdgeSec(it, crowdLevel, riderMode) }
             val maneuverPt = first.coords.firstOrNull() ?: graph.nodes.getValue(first.from).point
             val startBearing = if (first.coords.size >= 2) GeoMath.bearingDeg(first.coords[0], first.coords[1]) else null
 

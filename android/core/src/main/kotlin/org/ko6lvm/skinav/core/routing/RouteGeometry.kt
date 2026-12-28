@@ -1,6 +1,7 @@
 package org.ko6lvm.skinav.core.routing
 
 import org.ko6lvm.skinav.core.model.EdgeKind
+import org.ko6lvm.skinav.core.model.GeoMath
 import org.ko6lvm.skinav.core.model.LatLon
 import org.ko6lvm.skinav.core.model.ResortGraph
 import kotlin.math.max
@@ -146,5 +147,30 @@ object RouteGeometry {
             east = midLon + half
         }
         return GeoBounds(south = south, west = west, north = north, east = east)
+    }
+
+    /**
+     * Picks the point along [altPolyline] farthest from [selectedPolyline] so alternate
+     * route labels sit on the diverging corridor instead of overlapping the active route.
+     */
+    fun buildAltLabelAnchor(
+        selectedPolyline: List<LatLon>,
+        altPolyline: List<LatLon>,
+    ): LatLon? {
+        if (altPolyline.isEmpty()) return null
+        if (altPolyline.size <= 2 || selectedPolyline.isEmpty()) {
+            return altPolyline[altPolyline.size / 2]
+        }
+        var bestPt = altPolyline[altPolyline.size / 2]
+        var bestDist = -1.0
+        for (i in 1 until altPolyline.lastIndex) {
+            val pt = altPolyline[i]
+            val d = GeoMath.projectToPolyline(pt, selectedPolyline).distanceM
+            if (d > bestDist) {
+                bestDist = d
+                bestPt = pt
+            }
+        }
+        return bestPt
     }
 }

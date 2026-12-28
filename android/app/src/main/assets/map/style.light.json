@@ -72,6 +72,13 @@
       "type": "geojson",
       "data": "/assets/packs/bear-valley/map/pois.geojson"
     },
+    "route-alt-src": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": []
+      }
+    },
     "route-src": {
       "type": "geojson",
       "data": {
@@ -1114,6 +1121,99 @@
       }
     },
     {
+      "id": "route-alt-casing",
+      "type": "line",
+      "source": "route-alt-src",
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "line"
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "line-sort-key": 5
+      },
+      "paint": {
+        "line-color": "#FFFFFF",
+        "line-width": 8.0,
+        "line-opacity": 0.88
+      }
+    },
+    {
+      "id": "route-alt-ski-line",
+      "type": "line",
+      "source": "route-alt-src",
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "get",
+            "kind"
+          ],
+          "line"
+        ],
+        [
+          "==",
+          [
+            "get",
+            "isLift"
+          ],
+          false
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "line-sort-key": 6
+      },
+      "paint": {
+        "line-color": "#B6A6DC",
+        "line-width": 4.5
+      }
+    },
+    {
+      "id": "route-alt-lift-line",
+      "type": "line",
+      "source": "route-alt-src",
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "get",
+            "kind"
+          ],
+          "line"
+        ],
+        [
+          "==",
+          [
+            "get",
+            "isLift"
+          ],
+          true
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "line-sort-key": 6
+      },
+      "paint": {
+        "line-color": "#B6A6DC",
+        "line-width": 4.5,
+        "line-dasharray": [
+          2,
+          1.5
+        ]
+      }
+    },
+    {
       "id": "route-ski-casing",
       "type": "line",
       "source": "route-src",
@@ -1309,6 +1409,37 @@
         "icon-rotation-alignment": "map",
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "route-alt-label",
+      "type": "symbol",
+      "source": "route-alt-src",
+      "filter": [
+        "==",
+        [
+          "get",
+          "kind"
+        ],
+        "label"
+      ],
+      "layout": {
+        "text-field": [
+          "get",
+          "label"
+        ],
+        "text-font": [
+          "Noto Sans Medium"
+        ],
+        "text-size": 11.5,
+        "text-allow-overlap": false,
+        "text-padding": 4,
+        "symbol-sort-key": 35
+      },
+      "paint": {
+        "text-color": "#3F2B73",
+        "text-halo-color": "#FFFFFF",
+        "text-halo-width": 2.0
       }
     },
     {

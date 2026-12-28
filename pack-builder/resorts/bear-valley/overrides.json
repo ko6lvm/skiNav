@@ -3,7 +3,7 @@
   "name": "Bear Valley Mountain Resort",
   "shortName": "Bear Valley",
   "schemaVersion": 1,
-  "packVersion": "2026.12.25-3",
+  "packVersion": "2026.12.27-4",
   "timezone": "America/Los_Angeles",
   "icecoastSlug": "bear-valley-mountain-resort",
   "isUpsideDown": true,
@@ -210,7 +210,45 @@
     "Single Tree Slot",
     "Shady Grove"
   ],
-  "mogulTrails": [],
+  "mogulTrails": [
+    "National",
+    "Monte Wolfe",
+    "Bronco",
+    "Other Half",
+    "Parasite Pitch",
+    "The Slot",
+    "Quicksilver",
+    "Hari Kari",
+    "Vortex"
+  ],
+  "trailAttributes": {
+    "Corral Ridge": {
+      "skillRank": 2.5,
+      "isCatTrack": true,
+      "isNarrow": true,
+      "note": "Flat ridge traverse accessing Grizzly Bowl blacks"
+    },
+    "Tuck's Traverse": {
+      "isCatTrack": true,
+      "note": "Low-angle traverse from summit toward frontside"
+    },
+    "Bono's Alley": {
+      "isCatTrack": true,
+      "note": "Low-angle connector with flat middle section"
+    },
+    "Greg's Way": {
+      "isCatTrack": true,
+      "note": "Flat village return road"
+    },
+    "Home Run": {
+      "isCatTrack": true,
+      "note": "Long village return with flat runouts"
+    },
+    "Orvis Saddle": {
+      "isNarrow": true,
+      "note": "Exposed saddle traverse with short uphill rolls"
+    }
+  },
   "terrainParks": [
     {
       "id": "park:cub-park",

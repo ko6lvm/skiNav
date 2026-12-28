@@ -58,6 +58,10 @@ object ResortPackLoader {
                 val pt = coordsArr.getJSONArray(j)
                 coords.add(LatLon(pt.getDouble(0), pt.getDouble(1)))
             }
+            val profDm = e.optJSONArray("prof")?.let { arr ->
+                List(arr.length()) { idx -> arr.optInt(idx, 0) }
+            } ?: emptyList()
+            val lengthM = e.getDouble("lengthM")
             edges.add(
                 GraphEdge(
                     id = e.getString("id"),
@@ -65,7 +69,7 @@ object ResortPackLoader {
                     to = e.getString("to"),
                     kind = EdgeKind.fromWire(e.getString("kind")),
                     name = e.getString("name"),
-                    lengthM = e.getDouble("lengthM"),
+                    lengthM = lengthM,
                     eleDeltaM = e.getDouble("eleDeltaM"),
                     avgGradePct = e.getDouble("avgGradePct"),
                     maxGradePct = e.getDouble("maxGradePct"),
@@ -79,6 +83,17 @@ object ResortPackLoader {
                     isBowl = e.optBoolean("isBowl", false),
                     isGlade = e.optBoolean("isGlade", false),
                     isMogul = e.optBoolean("isMogul", false),
+                    gradeReliable = e.optBoolean("gradeReliable", lengthM >= 20.0),
+                    steep30Pct = e.optDoubleOrNull("steep30Pct"),
+                    flatSkiM = e.optDoubleOrNull("flatSkiM"),
+                    flatBoardM = e.optDoubleOrNull("flatBoardM"),
+                    isCatTrack = e.optBoolean("isCatTrack", false),
+                    isNarrow = e.optBoolean("isNarrow", false),
+                    skillRank = e.optDoubleOrNull("skillRank"),
+                    note = e.optStringOrNull("note"),
+                    profStepM = e.optDoubleOrNull("profStepM"),
+                    profStartEleM = e.optDoubleOrNull("profStartEleM"),
+                    profDm = profDm,
                 )
             )
         }
@@ -111,6 +126,16 @@ object ResortPackLoader {
         for (i in 0 until trailsArr.length()) {
             val t = trailsArr.getJSONObject(i)
             val id = t.getString("id")
+            val profileObj = t.optJSONObject("profile")
+            val profile = profileObj?.let { pObj ->
+                val dmArr = pObj.optJSONArray("dm")
+                val dmList = if (dmArr != null) List(dmArr.length()) { idx -> dmArr.optInt(idx, 0) } else emptyList()
+                ElevationProfile(
+                    stepM = pObj.optDouble("stepM", 10.0),
+                    startEleM = pObj.optDouble("startEleM", t.optDouble("topEleM", 0.0)),
+                    dm = dmList,
+                )
+            }
             trails[id] = TrailInfo(
                 id = id,
                 name = t.getString("name"),
@@ -126,6 +151,15 @@ object ResortPackLoader {
                 bottomEleM = t.optDouble("bottomEleM", 0.0),
                 lengthM = t.optDouble("lengthM", 0.0),
                 zone = t.optStringOrNull("zone"),
+                isCatTrack = t.optBoolean("isCatTrack", false),
+                isNarrow = t.optBoolean("isNarrow", false),
+                skillRank = t.optDoubleOrNull("skillRank"),
+                note = t.optStringOrNull("note"),
+                avgGradeDeg = t.optDouble("avgGradeDeg", 0.0),
+                maxGradeDeg = t.optDouble("maxGradeDeg", 0.0),
+                flatSkiM = t.optDouble("flatSkiM", 0.0),
+                flatBoardM = t.optDouble("flatBoardM", 0.0),
+                profile = profile,
             )
         }
 
@@ -170,4 +204,7 @@ object ResortPackLoader {
 
     private fun JSONObject.optStringOrNull(key: String): String? =
         if (has(key) && !isNull(key)) optString(key).takeIf { it.isNotEmpty() } else null
+
+    private fun JSONObject.optDoubleOrNull(key: String): Double? =
+        if (has(key) && !isNull(key)) optDouble(key).takeIf { it.isFinite() } else null
 }

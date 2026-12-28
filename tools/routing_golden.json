@@ -1,0 +1,348 @@
+{
+  "cases": [
+    {
+      "name": "summit_to_lodge_fastest_ski",
+      "start": "poi:mokelumne-summit",
+      "dest": "poi:day-lodge",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "FASTEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "SKI",
+        "allowVillageSide": false
+      },
+      "status": null,
+      "expectedRouteId": "6a511cc5",
+      "expectedEdgeIds": [
+        "e:554",
+        "e:372",
+        "e:83",
+        "e:78",
+        "e:81",
+        "e:82",
+        "e:11",
+        "e:12",
+        "e:15",
+        "e:410",
+        "e:490",
+        "e:420"
+      ],
+      "expectedAltCount": 3,
+      "expectedAltIds": [
+        "6a511cc5",
+        "1550cd3c",
+        "47abf0eb"
+      ],
+      "expectedAltBadges": [
+        [
+          "Fastest"
+        ],
+        [],
+        [
+          "Easiest"
+        ]
+      ]
+    },
+    {
+      "name": "summit_to_lodge_easiest_fresh",
+      "start": "poi:mokelumne-summit",
+      "dest": "poi:day-lodge",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "EASIEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "SKI",
+        "allowVillageSide": false
+      },
+      "status": {
+        "freshness": "FRESH",
+        "groomedTrails": [
+          "rodeo",
+          "cub-meadow",
+          "goldilocks",
+          "west-world",
+          "upper-snow-valley",
+          "lower-snow-valley",
+          "lodge-run",
+          "mokelumne-west",
+          "kodiak"
+        ]
+      },
+      "expectedRouteId": "47abf0eb",
+      "expectedEdgeIds": [
+        "e:554",
+        "e:376",
+        "e:17",
+        "e:18",
+        "e:19",
+        "e:20",
+        "e:21",
+        "e:22",
+        "e:23",
+        "e:32",
+        "e:33",
+        "e:34",
+        "e:229",
+        "e:364",
+        "e:498",
+        "e:476",
+        "e:420"
+      ],
+      "expectedAltCount": 3,
+      "expectedAltIds": [
+        "47abf0eb",
+        "a5d839e8",
+        "6a511cc5"
+      ],
+      "expectedAltBadges": [
+        [
+          "Easiest"
+        ],
+        [],
+        [
+          "Fastest"
+        ]
+      ]
+    },
+    {
+      "name": "lodge_to_grizzly_easiest_fresh",
+      "start": "poi:day-lodge",
+      "dest": "lift:grizzly:base",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "EASIEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "SKI",
+        "allowVillageSide": false
+      },
+      "status": {
+        "freshness": "FRESH",
+        "groomedTrails": [
+          "rodeo",
+          "cub-meadow",
+          "goldilocks",
+          "west-world",
+          "upper-snow-valley",
+          "lower-snow-valley",
+          "lodge-run",
+          "mokelumne-west",
+          "kodiak"
+        ]
+      },
+      "expectedRouteId": "6dd523a1",
+      "expectedEdgeIds": [
+        "e:555",
+        "e:44",
+        "e:45",
+        "e:46",
+        "e:47",
+        "e:48",
+        "e:49",
+        "e:50",
+        "e:140",
+        "e:145",
+        "e:146",
+        "e:320"
+      ],
+      "expectedAltCount": 3,
+      "expectedAltIds": [
+        "6dd523a1",
+        "e1101a23",
+        "07f3b3e3"
+      ],
+      "expectedAltBadges": [
+        [
+          "Easiest"
+        ],
+        [],
+        [
+          "Fastest"
+        ]
+      ]
+    },
+    {
+      "name": "summit_to_polar_easiest_fresh",
+      "start": "poi:mokelumne-summit",
+      "dest": "lift:polar-express:base",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "EASIEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "SKI",
+        "allowVillageSide": false
+      },
+      "status": {
+        "freshness": "FRESH",
+        "groomedTrails": [
+          "rodeo",
+          "cub-meadow",
+          "goldilocks",
+          "west-world",
+          "upper-snow-valley",
+          "lower-snow-valley",
+          "lodge-run",
+          "mokelumne-west",
+          "kodiak"
+        ]
+      },
+      "expectedRouteId": "a2f7843b",
+      "expectedEdgeIds": [
+        "e:554",
+        "e:547",
+        "e:402",
+        "e:68",
+        "e:69",
+        "e:70",
+        "e:52",
+        "e:53",
+        "e:54",
+        "e:55",
+        "e:56",
+        "e:399"
+      ],
+      "expectedAltCount": 3,
+      "expectedAltIds": [
+        "a2f7843b",
+        "f15fd174",
+        "6e2433d0"
+      ],
+      "expectedAltBadges": [
+        [
+          "Easiest"
+        ],
+        [
+          "Fastest"
+        ],
+        []
+      ]
+    },
+    {
+      "name": "summit_to_grizzly_easiest_board",
+      "start": "poi:mokelumne-summit",
+      "dest": "lift:grizzly:base",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "EASIEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "BOARD",
+        "allowVillageSide": false
+      },
+      "status": {
+        "freshness": "FRESH",
+        "groomedTrails": [
+          "rodeo",
+          "cub-meadow",
+          "goldilocks",
+          "west-world",
+          "upper-snow-valley",
+          "lower-snow-valley",
+          "lodge-run",
+          "mokelumne-west",
+          "kodiak"
+        ]
+      },
+      "expectedRouteId": "b62c8a1c",
+      "expectedEdgeIds": [
+        "e:554",
+        "e:376",
+        "e:24",
+        "e:25",
+        "e:26",
+        "e:27",
+        "e:18",
+        "e:19",
+        "e:20",
+        "e:21",
+        "e:134",
+        "e:135",
+        "e:130",
+        "e:314"
+      ],
+      "expectedAltCount": 3,
+      "expectedAltIds": [
+        "b62c8a1c",
+        "1c9691a3",
+        "9a266c74"
+      ],
+      "expectedAltBadges": [
+        [
+          "Easiest"
+        ],
+        [],
+        [
+          "Fastest"
+        ]
+      ]
+    },
+    {
+      "name": "lodge_to_rodeo_fastest_ski",
+      "start": "poi:day-lodge",
+      "dest": "n:14252932183",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "FASTEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "SKI",
+        "allowVillageSide": false
+      },
+      "status": null,
+      "expectedRouteId": "5b658009",
+      "expectedEdgeIds": [
+        "e:429",
+        "e:361",
+        "e:367"
+      ],
+      "expectedAltCount": 1,
+      "expectedAltIds": [
+        "5b658009"
+      ],
+      "expectedAltBadges": [
+        [
+          "Fastest",
+          "Easiest"
+        ]
+      ]
+    },
+    {
+      "name": "polar_base_to_lodge_fastest_board",
+      "start": "lift:polar-express:base",
+      "dest": "poi:day-lodge",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "FASTEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "BOARD",
+        "allowVillageSide": false
+      },
+      "status": null,
+      "expectedRouteId": "bd1b3e73",
+      "expectedEdgeIds": [
+        "e:394",
+        "e:407",
+        "e:24",
+        "e:31",
+        "e:225",
+        "e:104",
+        "e:364",
+        "e:498",
+        "e:476",
+        "e:420"
+      ],
+      "expectedAltCount": 3,
+      "expectedAltIds": [
+        "bd1b3e73",
+        "c8ceb398",
+        "cf0b5a4c"
+      ],
+      "expectedAltBadges": [
+        [
+          "Fastest"
+        ],
+        [],
+        [
+          "Easiest"
+        ]
+      ]
+    }
+  ]
+}

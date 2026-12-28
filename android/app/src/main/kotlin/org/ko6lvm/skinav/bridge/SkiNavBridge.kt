@@ -10,8 +10,10 @@ import org.ko6lvm.skinav.core.model.PoiCategory
 import org.ko6lvm.skinav.core.model.ResortGraph
 import org.ko6lvm.skinav.core.nav.NavClock
 import org.ko6lvm.skinav.core.routing.NavStep
+import org.ko6lvm.skinav.core.routing.RouteAlternativeSummary
 import org.ko6lvm.skinav.core.routing.RouteGeometry
 import org.ko6lvm.skinav.core.routing.SkiRoute
+import kotlin.math.roundToInt
 import org.ko6lvm.skinav.data.MapThemeMode
 import org.ko6lvm.skinav.state.AppController
 import org.ko6lvm.skinav.state.SkiNavUiState
@@ -207,8 +209,15 @@ object SkiNavBridge {
             .put("allowVillageSide", p.allowVillageSide)
             .put("priority", p.priority.name)
             .put("crowdLevel", p.crowdLevel.name)
+            .put("riderMode", p.riderMode.name)
 
         val inspectedObj = state.inspectedFeature?.let { f ->
+            val profileObj = f.profile?.let { prof ->
+                JSONObject()
+                    .put("stepM", finite(prof.stepM))
+                    .put("startEleM", finite(prof.startEleM))
+                    .put("dm", JSONArray(prof.dm))
+            } ?: JSONObject.NULL
             JSONObject()
                 .put("kind", f.kind)
                 .put("id", f.id)
@@ -225,11 +234,49 @@ object SkiNavBridge {
                 .put("difficulty", f.difficulty?.wire ?: JSONObject.NULL)
                 .put("badgeLabel", f.badgeLabel ?: JSONObject.NULL)
                 .put("exceedsDifficultyFilter", f.exceedsDifficultyFilter)
+                .put("verticalM", f.verticalM?.let(::finite) ?: JSONObject.NULL)
+                .put("lengthM", f.lengthM?.let(::finite) ?: JSONObject.NULL)
+                .put("durationSec", f.durationSec?.let(::finite) ?: JSONObject.NULL)
+                .put("avgGradeDeg", f.avgGradeDeg?.let(::finite) ?: JSONObject.NULL)
+                .put("maxGradeDeg", f.maxGradeDeg?.let(::finite) ?: JSONObject.NULL)
+                .put("flatM", f.flatM?.let(::finite) ?: JSONObject.NULL)
+                .put("flatPct", f.flatPct ?: JSONObject.NULL)
+                .put("isCatTrack", f.isCatTrack)
+                .put("isNarrow", f.isNarrow)
+                .put("note", f.note ?: JSONObject.NULL)
+                .put("profile", profileObj)
         } ?: JSONObject.NULL
 
+        val alts = state.previewAlternates
+        val selIdx = state.selectedAltIdx.coerceIn(0, (alts.size - 1).coerceAtLeast(0))
+        val unionPoints = if (alts.size > 1) alts.flatMap { it.route.polyline } else null
         val previewObj = state.previewRoute?.let { route ->
-            buildRouteJson(graph, route, nowMs)
+            buildRouteJson(graph, route, nowMs, unionPoints)
         } ?: JSONObject.NULL
+
+        val selectedDur = state.previewRoute?.totalDurationSec ?: 0.0
+        val altsArr = JSONArray()
+        for ((idx, alt) in alts.withIndex()) {
+            val r = alt.route
+            val deltaSec = (r.totalDurationSec - selectedDur).roundToInt()
+            altsArr.put(
+                JSONObject()
+                    .put("idx", idx)
+                    .put("id", alt.id)
+                    .put("badges", JSONArray(alt.badges))
+                    .put("via", alt.via)
+                    .put("totalDurationSec", finite(r.totalDurationSec))
+                    .put("totalDistanceM", finite(r.totalDistanceM))
+                    .put("liftCount", r.liftCount)
+                    .put("maxDifficulty", r.maxDifficulty?.wire ?: JSONObject.NULL)
+                    .put("steepestDeg", finite(r.terrainStats?.steepestDeg ?: 0.0))
+                    .put("steepestName", r.terrainStats?.steepestName ?: JSONObject.NULL)
+                    .put("flatM", finite(r.terrainStats?.flatM ?: 0.0))
+                    .put("flatPct", r.terrainStats?.flatPct ?: 0)
+                    .put("deltaSec", deltaSec),
+            )
+        }
+        val altGeoJson = buildAltRouteGeoJson(graph, alts, selIdx, selectedDur)
 
         val activeNavObj = state.activeNav?.let { nav ->
             val clock = NavClock.computeClosingInfo(graph.manifest, nav.remainingDurationSec, nowMs)
@@ -316,6 +363,9 @@ object SkiNavBridge {
             .put("customStartLabel", customStartLabel)
             .put("inspectedFeature", inspectedObj)
             .put("previewRoute", previewObj)
+            .put("previewAlternates", altsArr)
+            .put("selectedAltIdx", selIdx)
+            .put("altRouteGeoJson", altGeoJson)
             .put("activeNav", activeNavObj)
             .put("recents", recentsArr)
             .put("runs", runsArr)
@@ -326,9 +376,14 @@ object SkiNavBridge {
             .toString()
     }
 
-    private fun buildRouteJson(graph: ResortGraph, route: SkiRoute, nowMs: Long): JSONObject {
+    private fun buildRouteJson(
+        graph: ResortGraph,
+        route: SkiRoute,
+        nowMs: Long,
+        boundsOverridePoints: List<org.ko6lvm.skinav.core.model.LatLon>? = null,
+    ): JSONObject {
         val clock = NavClock.computeClosingInfo(graph.manifest, route.totalDurationSec, nowMs)
-        val boundsObj = RouteGeometry.computePaddedBounds(route.polyline)?.let { gb ->
+        val boundsObj = RouteGeometry.computePaddedBounds(boundsOverridePoints ?: route.polyline)?.let { gb ->
             JSONObject()
                 .put("south", finite(gb.south))
                 .put("west", finite(gb.west))
@@ -345,7 +400,36 @@ object SkiNavBridge {
             .put("level", route.closingWarning.level.name)
             .put("message", route.closingWarning.message)
 
+        val statsObj = route.terrainStats?.let { ts ->
+            JSONObject()
+                .put("verticalDropM", finite(ts.verticalDropM))
+                .put("skiDistanceM", finite(ts.skiDistanceM))
+                .put("avgGradeDeg", finite(ts.avgGradeDeg))
+                .put("steepestDeg", finite(ts.steepestDeg))
+                .put("steepestName", ts.steepestName ?: JSONObject.NULL)
+                .put("flatM", finite(ts.flatM))
+                .put("flatPct", ts.flatPct)
+        } ?: JSONObject.NULL
+
+        val legsArr = JSONArray()
+        for (leg in route.profileLegs) {
+            legsArr.put(
+                JSONObject()
+                    .put("kind", leg.kind)
+                    .put("name", leg.name)
+                    .put("stepIndex", leg.stepIndex)
+                    .put("startEleM", finite(leg.startEleM))
+                    .put("endEleM", finite(leg.endEleM))
+                    .put("distanceM", finite(leg.distanceM))
+                    .put("durationSec", finite(leg.durationSec))
+                    .put("stepM", finite(leg.stepM))
+                    .put("elevationsM", JSONArray(leg.elevationsM.map(::finite)))
+                    .put("gradesDeg", JSONArray(leg.gradesDeg.map(::finite))),
+            )
+        }
+
         return JSONObject()
+            .put("routeId", route.routeId)
             .put("startNodeId", route.startNodeId)
             .put("destinationNodeId", route.destinationNodeId)
             .put("startLabel", route.startLabel)
@@ -358,9 +442,74 @@ object SkiNavBridge {
             .put("arrivalLocal", clock.arrivalLocal)
             .put("closeTimeLocal", clock.closeTimeLocal)
             .put("closingWarning", cwObj)
+            .put("terrainStats", statsObj)
+            .put("profileLegs", legsArr)
             .put("bounds", boundsObj)
             .put("routeGeoJson", buildRouteGeoJson(graph, route))
             .put("steps", stepsArr)
+    }
+
+    private fun buildAltRouteGeoJson(
+        graph: ResortGraph,
+        alts: List<RouteAlternativeSummary>,
+        selectedIdx: Int,
+        selectedDurSec: Double,
+    ): JSONObject {
+        val features = JSONArray()
+        val selectedPoly = alts.getOrNull(selectedIdx)?.route?.polyline.orEmpty()
+        for ((idx, alt) in alts.withIndex()) {
+            if (idx == selectedIdx) continue
+            for (seg in RouteGeometry.splitSegments(graph, alt.route)) {
+                if (seg.coords.size < 2) continue
+                val coords = JSONArray()
+                for (pt in seg.coords) {
+                    coords.put(JSONArray().put(finite(pt.lon)).put(finite(pt.lat)))
+                }
+                features.put(
+                    JSONObject()
+                        .put("type", "Feature")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("kind", "line")
+                                .put("isLift", seg.isLift)
+                                .put("altIdx", idx),
+                        )
+                        .put(
+                            "geometry",
+                            JSONObject().put("type", "LineString").put("coordinates", coords),
+                        ),
+                )
+            }
+            val anchor = RouteGeometry.buildAltLabelAnchor(selectedPoly, alt.route.polyline)
+            if (anchor != null) {
+                val deltaMin = ((alt.route.totalDurationSec - selectedDurSec) / 60.0).roundToInt()
+                val deltaLabel = when {
+                    deltaMin > 0 -> "+$deltaMin min"
+                    deltaMin < 0 -> "$deltaMin min"
+                    else -> "Same time"
+                }
+                val viaShort = alt.via.takeIf { it.isNotBlank() }?.let { " · via $it" } ?: ""
+                features.put(
+                    JSONObject()
+                        .put("type", "Feature")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("kind", "label")
+                                .put("altIdx", idx)
+                                .put("label", "$deltaLabel$viaShort"),
+                        )
+                        .put(
+                            "geometry",
+                            JSONObject()
+                                .put("type", "Point")
+                                .put("coordinates", JSONArray().put(finite(anchor.lon)).put(finite(anchor.lat))),
+                        ),
+                )
+            }
+        }
+        return JSONObject().put("type", "FeatureCollection").put("features", features)
     }
 
     private fun buildStepJson(step: NavStep): JSONObject =
@@ -490,6 +639,7 @@ object SkiNavBridge {
             "previewBackToLodge" -> controller.previewBackToLodge()
             "setCustomStart" -> controller.setCustomStart(obj.optNullableString("nodeId"))
             "dismissPreview" -> controller.dismissPreview()
+            "selectAlternate" -> controller.selectAlternate(obj.optInt("idx", 0))
             "startNavigation" -> {
                 val requestedSim = obj.optBoolean("simulate", false)
                 if (requestedSim && !BuildConfig.DEBUG) return
@@ -525,6 +675,7 @@ object SkiNavBridge {
                     allowVillageSide = patch.optNullableBoolean("allowVillageSide"),
                     priorityName = patch.optNullableString("priority"),
                     crowdLevelName = patch.optNullableString("crowdLevel"),
+                    riderModeName = patch.optNullableString("riderMode"),
                 )
             }
             "toggleLiftManual" -> {

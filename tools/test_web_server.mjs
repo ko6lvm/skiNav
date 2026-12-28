@@ -10,7 +10,16 @@ import { createWebServer, validateUpstreamBaseUrl } from '../web/server.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const { mergeStatus, parseWorkerStatusJson, computeClosingInfo, findShortestEdgePath } = require('../web/web_bridge.js');
+const {
+  mergeStatus,
+  parseWorkerStatusJson,
+  computeClosingInfo,
+  computeRouteId,
+  estimateEdgeSec,
+  edgeRoutingCost,
+  findShortestEdgePath,
+  findRouteAlternatives,
+} = require('../web/web_bridge.js');
 
 function httpGetRaw(url, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -254,4 +263,43 @@ test('web_bridge router skips tiny magic-carpet detours from Day Lodge while all
     const usedLifts = edgePath.filter((e) => e.kind === 'lift').map((e) => e.liftId);
     assert.ok(usedLifts.includes(carpetId), `expected explicit route to ${carpetId} top to ride ${carpetId}`);
   }
+});
+
+test('web_bridge router matches golden fixture, flat avoidance, FRESH grooming bonus, and alternates', () => {
+  const graphPath = path.resolve(__dirname, '..', 'android', 'app', 'src', 'main', 'assets', 'packs', 'bear-valley', 'graph.json');
+  const goldenPath = path.resolve(__dirname, 'routing_golden.json');
+  const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  const golden = JSON.parse(fs.readFileSync(goldenPath, 'utf8'));
+
+  for (const c of golden.cases) {
+    const statusInfo = c.status ? { freshness: c.status.freshness, groomedTrails: new Set(c.status.groomedTrails) } : null;
+    const alts = findRouteAlternatives(graph, c.start, c.dest, c.prefs, new Set(), new Set(), statusInfo, 3);
+    assert.equal(alts.length, c.expectedAltCount, `golden case ${c.name} alt count mismatch`);
+    assert.deepEqual(alts.map((a) => a.id), c.expectedAltIds, `golden case ${c.name} alt ids mismatch`);
+    assert.deepEqual(alts.map((a) => a.badges), c.expectedAltBadges, `golden case ${c.name} alt badges mismatch`);
+    const ids = alts[0].edgePath.map((e) => e.id);
+    assert.deepEqual(ids, c.expectedEdgeIds, `golden case ${c.name} edgeIds mismatch`);
+    assert.equal(computeRouteId(ids), c.expectedRouteId, `golden case ${c.name} routeId mismatch`);
+    if (c.prefs.priority === 'EASIEST') {
+      assert.ok(alts[0].badges.includes('Easiest'), `golden case ${c.name} EASIEST primary missing Easiest badge: ${alts[0].badges}`);
+    } else {
+      const edgePath = findShortestEdgePath(graph, c.start, c.dest, c.prefs, new Set(), new Set(), statusInfo);
+      assert.ok(edgePath, `golden case ${c.name} returned null`);
+      assert.deepEqual(edgePath.map((e) => e.id), c.expectedEdgeIds, `golden case ${c.name} direct edgeIds mismatch`);
+    }
+  }
+
+  // Boarder flat avoidance slows down Tuck's Traverse
+  const tucks = graph.edges.find((e) => e.name === "Tuck's Traverse");
+  assert.ok(estimateEdgeSec(tucks, 'QUIET', 'BOARD') > estimateEdgeSec(tucks, 'QUIET', 'SKI'));
+
+  // FRESH grooming lowers EASIEST cost; STALE ignores grooming
+  const liftsMap = new Map(graph.lifts.map((l) => [l.id, l]));
+  const easyPrefs = { maxDifficulty: 'double_black', priority: 'EASIEST', crowdLevel: 'QUIET', riderMode: 'SKI', allowVillageSide: false };
+  const mok = graph.edges.find((e) => e.name === 'Mokelumne West');
+  const costNoStatus = edgeRoutingCost(mok, liftsMap, easyPrefs, new Set(), new Set(), null, null);
+  const costFresh = edgeRoutingCost(mok, liftsMap, easyPrefs, new Set(), new Set(), null, { freshness: 'FRESH', groomedTrails: new Set(['mokelumne-west']) });
+  const costStale = edgeRoutingCost(mok, liftsMap, easyPrefs, new Set(), new Set(), null, { freshness: 'STALE', groomedTrails: new Set(['mokelumne-west']) });
+  assert.ok(costFresh < costNoStatus, 'expected FRESH groomed bonus to reduce EASIEST cost');
+  assert.equal(costStale, costNoStatus, 'expected STALE status to ignore grooming bonus');
 });

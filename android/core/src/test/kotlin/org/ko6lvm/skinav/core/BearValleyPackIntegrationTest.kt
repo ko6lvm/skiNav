@@ -1,10 +1,15 @@
 package org.ko6lvm.skinav.core
 
+import org.json.JSONObject
 import org.ko6lvm.skinav.core.model.Difficulty
 import org.ko6lvm.skinav.core.model.LiftType
 import org.ko6lvm.skinav.core.pack.ResortPackLoader
 import org.ko6lvm.skinav.core.routing.*
 import org.ko6lvm.skinav.core.status.ManualOverride
+import org.ko6lvm.skinav.core.status.RemoteStatusSnapshot
+import org.ko6lvm.skinav.core.status.RemoteTrailStatus
+import org.ko6lvm.skinav.core.status.OperatingStatus
+import org.ko6lvm.skinav.core.status.StatusFreshness
 import org.ko6lvm.skinav.core.status.StatusMerger
 import java.io.File
 import java.time.ZonedDateTime
@@ -166,5 +171,109 @@ class BearValleyPackIntegrationTest {
             val usedLifts = route.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }
             assertTrue(carpetId in usedLifts, "Expected explicit route to $carpetId top to ride $carpetId, got $usedLifts")
         }
+    }
+
+    @Test
+    fun goldenRoutingFixtureMatchesKotlinRouterBitForBit() {
+        val goldenFile = File("../../tools/routing_golden.json")
+        assertTrue(goldenFile.isFile, "Missing golden fixture: ${goldenFile.absolutePath}")
+        val root = JSONObject(goldenFile.readText())
+        val cases = root.getJSONArray("cases")
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val name = c.getString("name")
+            val prefsObj = c.getJSONObject("prefs")
+            val prefs = RoutePreferences(
+                maxDifficulty = Difficulty.fromWire(prefsObj.getString("maxDifficulty")),
+                allowVillageSide = prefsObj.optBoolean("allowVillageSide", false),
+                priority = RoutePriority.valueOf(prefsObj.getString("priority")),
+                crowdLevel = CrowdLevel.valueOf(prefsObj.getString("crowdLevel")),
+                riderMode = RiderMode.valueOf(prefsObj.optString("riderMode", "SKI")),
+            )
+            val status = if (c.has("status") && !c.isNull("status")) {
+                val stObj = c.getJSONObject("status")
+                val gArr = stObj.getJSONArray("groomedTrails")
+                val gMap = HashMap<String, RemoteTrailStatus>()
+                for (j in 0 until gArr.length()) {
+                    gMap[gArr.getString(j)] = RemoteTrailStatus(OperatingStatus.OPEN, groomed = true)
+                }
+                val snap = RemoteStatusSnapshot("bear-valley", "test", wed11am, wed11am, emptyMap(), gMap)
+                StatusMerger.merge("America/Los_Angeles", snap, emptyMap(), emptyMap(), wed11am)
+            } else {
+                openStatus
+            }
+            val start = c.getString("start")
+            val dest = c.getString("dest")
+            val expectedIdsArr = c.getJSONArray("expectedEdgeIds")
+            val expectedEdgeIds = List(expectedIdsArr.length()) { expectedIdsArr.getString(it) }
+            val expectedRouteId = c.getString("expectedRouteId")
+            val expectedAltCount = c.getInt("expectedAltCount")
+
+            val route = SkiRouter.findRoute(graph, start, dest, prefs, status, wed11am)
+            assertNotNull(route, "Golden case $name returned null")
+            assertEquals(expectedEdgeIds, route.edgeIds, "Golden case $name edgeIds drifted from JS")
+            assertEquals(expectedRouteId, route.routeId, "Golden case $name routeId drifted from JS")
+
+            val alts = SkiRouter.findAlternatives(graph, start, dest, prefs, status, wed11am, maxRoutes = 3)
+            assertEquals(expectedAltCount, alts.size, "Golden case $name alt count drifted from JS")
+            val expectedAltIdsArr = c.getJSONArray("expectedAltIds")
+            val expectedAltIds = List(expectedAltIdsArr.length()) { expectedAltIdsArr.getString(it) }
+            assertEquals(expectedAltIds, alts.map { it.id }, "Golden case $name alt IDs drifted from JS")
+            val expectedBadgesArr = c.getJSONArray("expectedAltBadges")
+            val expectedBadges = List(expectedBadgesArr.length()) { idx ->
+                val inner = expectedBadgesArr.getJSONArray(idx)
+                List(inner.length()) { j -> inner.getString(j) }
+            }
+            assertEquals(expectedBadges, alts.map { it.badges }, "Golden case $name alt badges drifted from JS")
+            if (prefs.priority == RoutePriority.EASIEST) {
+                assertTrue("Easiest" in alts.first().badges, "Golden case $name EASIEST primary missing Easiest badge: ${alts.first().badges}")
+            }
+        }
+    }
+
+    @Test
+    fun easiestModeAndAlternativesAvoidSteepChutesAndOfferDistinctRoutes() {
+        val groomedNames = listOf("rodeo", "cub-meadow", "goldilocks", "west-world", "upper-snow-valley", "lower-snow-valley", "lodge-run", "mokelumne-west", "kodiak")
+        val snap = RemoteStatusSnapshot(
+            "bear-valley", "test", wed11am, wed11am, emptyMap(),
+            groomedNames.associateWith { RemoteTrailStatus(OperatingStatus.OPEN, groomed = true) },
+        )
+        val freshStatus = StatusMerger.merge("America/Los_Angeles", snap, emptyMap(), emptyMap(), wed11am)
+        assertEquals(StatusFreshness.FRESH, freshStatus.freshness)
+
+        val summitToLodge = SkiRouter.findRoute(
+            graph, "poi:mokelumne-summit", graph.manifest.primaryLodgePoiId,
+            RoutePreferences(priority = RoutePriority.EASIEST),
+            freshStatus, wed11am,
+        )
+        assertNotNull(summitToLodge)
+        val slNames = summitToLodge.edgeIds.mapNotNull { graph.edgesById[it]?.name }
+        assertFalse("Porridge Bowl" in slNames, "EASIEST summit->lodge should skip black Porridge Bowl: $slNames")
+
+        val lodgeToGrizzly = SkiRouter.findRoute(
+            graph, graph.manifest.primaryLodgePoiId, graph.lifts.getValue("grizzly").baseNodeId,
+            RoutePreferences(priority = RoutePriority.EASIEST),
+            freshStatus, wed11am,
+        )
+        assertNotNull(lodgeToGrizzly)
+        val lgNames = lodgeToGrizzly.edgeIds.mapNotNull { graph.edgesById[it]?.name }
+        assertFalse("Renegade" in lgNames, "EASIEST lodge->grizzly should skip Renegade chute: $lgNames")
+
+        // Boarder flat avoidance produces >= ski ETA on Tuck's Traverse
+        val tucks = graph.edges.first { it.name == "Tuck's Traverse" }
+        val skiSec = SkiRouter.estimateEdgeSec(tucks, CrowdLevel.QUIET, RiderMode.SKI)
+        val boardSec = SkiRouter.estimateEdgeSec(tucks, CrowdLevel.QUIET, RiderMode.BOARD)
+        assertTrue(boardSec > skiSec, "Expected boarder ($boardSec s) slower than skier ($skiSec s) on flat cat track")
+
+        // Alternatives return 2-3 distinct routes for summit->lodge and summit->polar
+        val summitAlts = SkiRouter.findAlternatives(
+            graph, "poi:mokelumne-summit", graph.manifest.primaryLodgePoiId,
+            RoutePreferences(priority = RoutePriority.FASTEST),
+            freshStatus, wed11am, maxRoutes = 3,
+        )
+        assertTrue(summitAlts.size >= 2, "Expected >=2 distinct alternatives for summit->lodge, got ${summitAlts.size}")
+        assertNotNull(summitAlts.first().route.terrainStats)
+        assertTrue(summitAlts.first().route.profileLegs.isNotEmpty())
+        assertTrue(graph.trails.values.all { it.profile?.dm?.isNotEmpty() == true })
     }
 }
