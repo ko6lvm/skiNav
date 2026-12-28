@@ -867,12 +867,52 @@
     }
   }
 
+  function renderRoutingPrefsGroupsHtml(prefs, opts = {}) {
+    const includeVillageSide = Boolean(opts.includeVillageSide);
+    return `
+      <div class="sn-opt-group">
+        <div class="sn-opt-label">Rider</div>
+        <div class="sn-seg-row">
+          ${RIDER_OPTIONS.map((rd) => `<button type="button" class="sn-seg-btn ${(prefs.riderMode || 'SKI') === rd.name ? 'is-active' : ''}" data-act="pref-rider" data-val="${rd.name}">${rd.label}</button>`).join('')}
+        </div>
+      </div>
+      <div class="sn-opt-group">
+        <div class="sn-opt-label">Max difficulty</div>
+        <div class="sn-seg-row">
+          ${DIFF_OPTIONS.map((d) => `<button type="button" class="sn-seg-btn ${(prefs.maxDifficulty || 'double_black') === d.wire ? 'is-active' : ''}" data-act="pref-diff" data-val="${d.wire}">${I.diffIcon(d.wire, 12)}<span>${d.label}</span></button>`).join('')}
+        </div>
+      </div>
+      <div class="sn-opt-group">
+        <div class="sn-opt-label">${includeVillageSide ? 'Avoid & access' : 'Avoid'}</div>
+        <div class="sn-seg-row">
+          <button type="button" class="sn-seg-btn ${prefs.avoidMoguls ? 'is-active' : ''}" data-act="pref-toggle" data-key="avoidMoguls">Moguls</button>
+          <button type="button" class="sn-seg-btn ${prefs.avoidGlades ? 'is-active' : ''}" data-act="pref-toggle" data-key="avoidGlades">Glades</button>
+          <button type="button" class="sn-seg-btn ${prefs.avoidBowls ? 'is-active' : ''}" data-act="pref-toggle" data-key="avoidBowls">Bowls</button>
+          ${includeVillageSide ? `<button type="button" class="sn-seg-btn ${prefs.allowVillageSide ? 'is-active' : ''}" data-act="pref-toggle" data-key="allowVillageSide">Village Side</button>` : ''}
+        </div>
+      </div>
+      <div class="sn-opt-group">
+        <div class="sn-opt-label">Prefer</div>
+        <div class="sn-seg-row">
+          ${PRIORITY_OPTIONS.map((p) => `<button type="button" class="sn-seg-btn ${prefs.priority === p.name ? 'is-active' : ''}" data-act="pref-priority" data-val="${p.name}">${p.label}</button>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
   function renderRightRail(extraClass = '') {
     const is3d = state ? Boolean(state.is3dView) : true;
     const cm = (state && state.compassMode) || 'RESORT_UP';
     const compassBadge = cm === 'HEADING_UP' ? 'HDG' : cm === 'NORTH_UP' ? 'N' : '';
+    const maxDiff = (state && state.prefs && state.prefs.maxDifficulty) || 'double_black';
+    const shortLabels = { green: 'Easy', blue: 'Blue', black: 'Blk', double_black: '2×' };
+    const diffShort = shortLabels[maxDiff] || '2×';
     return `
       <div class="sn-right-rail ${extraClass}">
+        <button type="button" class="sn-rail-btn sn-diff-rail-btn ${maxDiff !== 'double_black' ? 'is-active' : ''}" data-act="open-layers" aria-label="Difficulty and routing options: ${escHtml(DIFF_DISPLAY[maxDiff] || maxDiff)}">
+          ${I.diffIcon(maxDiff, 17)}
+          <span class="sn-rail-sub">${escHtml(diffShort)}</span>
+        </button>
         <button type="button" class="sn-rail-btn" data-act="open-layers" aria-label="Layers and resort tools">${I.layers(20)}</button>
         <button type="button" class="sn-rail-btn sn-compass-btn ${cm === 'HEADING_UP' ? 'is-active' : ''}" data-act="cycle-compass" aria-label="Compass mode: ${escHtml(cm)}">
           <span class="sn-compass-wrap" style="transform: rotate(${-bearingDeg}deg)">${I.compassNeedle(22)}</span>
@@ -1084,33 +1124,7 @@
           </div>
           ${previewOptionsOpen ? `
             <div class="sn-options-panel">
-              <div class="sn-opt-group">
-                <div class="sn-opt-label">Rider</div>
-                <div class="sn-seg-row">
-                  ${RIDER_OPTIONS.map((rd) => `<button type="button" class="sn-seg-btn ${(prefs.riderMode || 'SKI') === rd.name ? 'is-active' : ''}" data-act="pref-rider" data-val="${rd.name}">${rd.label}</button>`).join('')}
-                </div>
-              </div>
-              <div class="sn-opt-group">
-                <div class="sn-opt-label">Max difficulty</div>
-                <div class="sn-seg-row">
-                  ${DIFF_OPTIONS.map((d) => `<button type="button" class="sn-seg-btn ${prefs.maxDifficulty === d.wire ? 'is-active' : ''}" data-act="pref-diff" data-val="${d.wire}">${I.diffIcon(d.wire, 12)}<span>${d.label}</span></button>`).join('')}
-                </div>
-              </div>
-              <div class="sn-opt-group">
-                <div class="sn-opt-label">Avoid & access</div>
-                <div class="sn-seg-row">
-                  <button type="button" class="sn-seg-btn ${prefs.avoidMoguls ? 'is-active' : ''}" data-act="pref-toggle" data-key="avoidMoguls">Moguls</button>
-                  <button type="button" class="sn-seg-btn ${prefs.avoidGlades ? 'is-active' : ''}" data-act="pref-toggle" data-key="avoidGlades">Glades</button>
-                  <button type="button" class="sn-seg-btn ${prefs.avoidBowls ? 'is-active' : ''}" data-act="pref-toggle" data-key="avoidBowls">Bowls</button>
-                  <button type="button" class="sn-seg-btn ${prefs.allowVillageSide ? 'is-active' : ''}" data-act="pref-toggle" data-key="allowVillageSide">Village Side</button>
-                </div>
-              </div>
-              <div class="sn-opt-group">
-                <div class="sn-opt-label">Prefer</div>
-                <div class="sn-seg-row">
-                  ${PRIORITY_OPTIONS.map((p) => `<button type="button" class="sn-seg-btn ${prefs.priority === p.name ? 'is-active' : ''}" data-act="pref-priority" data-val="${p.name}">${p.label}</button>`).join('')}
-                </div>
-              </div>
+              ${renderRoutingPrefsGroupsHtml(prefs, { includeVillageSide: true })}
               <div class="sn-opt-group">
                 <div class="sn-opt-label">Lift queues</div>
                 <div class="sn-seg-row">
@@ -1341,6 +1355,10 @@
     if (layersTab === 'map') {
       return `
         <div class="sn-layers-pad">
+          <div class="sn-card">
+            <div class="sn-card-title">Routing & difficulty</div>
+            ${renderRoutingPrefsGroupsHtml(prefs, { includeVillageSide: false })}
+          </div>
           <div class="sn-card">
             <div class="sn-opt-label">Map theme</div>
             <div class="sn-seg-row">

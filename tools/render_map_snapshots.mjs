@@ -211,6 +211,7 @@ async function assertExploreChrome(page, label, expectedTheme) {
     const chipRow = document.querySelector('.sn-chip-row');
     const chips = Array.from(document.querySelectorAll('.sn-chip-row .sn-cat-chip'));
     const rightRail = document.querySelector('.sn-right-rail');
+    const diffRailBtn = document.querySelector('.sn-diff-rail-btn');
     const lodgeBtn = document.querySelector('.sn-cta-secondary');
     const dirBtn = document.querySelector('.sn-cta-primary');
     return {
@@ -221,6 +222,7 @@ async function assertExploreChrome(page, label, expectedTheme) {
       chipsScrollWidth: chipRow ? chipRow.scrollWidth : -1,
       chipsClientWidth: chipRow ? chipRow.clientWidth : -1,
       rightRailOk: isVisibleBox(rightRail),
+      diffRailOk: isVisibleBox(diffRailBtn),
       lodgeBtnOk: isVisibleBox(lodgeBtn),
       lodgeText: lodgeBtn ? lodgeBtn.textContent.trim() : '',
       dirBtnOk: isVisibleBox(dirBtn),
@@ -241,6 +243,7 @@ async function assertExploreChrome(page, label, expectedTheme) {
     );
   }
   if (!result.rightRailOk) throw new Error(`${label}: right rail not visible`);
+  if (!result.diffRailOk) throw new Error(`${label}: difficulty rail button not visible`);
   if (!result.lodgeBtnOk || !result.lodgeText.includes('Back to Lodge')) {
     throw new Error(`${label}: Back to Lodge capsule invalid: ${JSON.stringify(result)}`);
   }

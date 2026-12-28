@@ -377,6 +377,17 @@ textarea {
   font-weight: 500;
 }
 
+.sn-diff-rail-btn {
+  gap: 3px;
+}
+
+.sn-rail-sub {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1;
+}
+
 /* Explore bottom single row (56px) */
 .sn-bottom-bar {
   position: fixed;
