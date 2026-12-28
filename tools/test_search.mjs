@@ -13,6 +13,18 @@ const { buildCatalogFromGraph, searchCatalog } = require(
   path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'map', 'search.js'),
 );
 
+const {
+  formatEleFt,
+  formatVertFt,
+  formatDist,
+  pitchToRadarColor,
+  buildTrailProfile,
+  buildRouteProfile,
+  lookupProfileSample,
+} = require(
+  path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'map', 'ui.js'),
+);
+
 const graph = JSON.parse(
   fs.readFileSync(
     path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'packs', 'bear-valley', 'graph.json'),
@@ -192,4 +204,111 @@ test('empty-query recents appear first only in the all category', () => {
 
   const trailResults = searchCatalog(catalog.items, '', { category: 'trails', recents });
   assert.ok(trailResults.every((i) => i.isRecent === false));
+});
+
+test('imperial formatters output ft and mi accurately', () => {
+  assert.equal(formatEleFt(2584.704), '8,480 ft');
+  assert.equal(formatVertFt(-215.1888), '706 ft');
+  assert.equal(formatDist(0), '0 ft');
+  assert.equal(formatDist(128.016), '420 ft');
+  assert.equal(formatDist(804.367), '2,639 ft');
+  assert.equal(formatDist(804.672), '0.5 mi');
+  assert.equal(formatDist(1931.2128), '1.2 mi');
+});
+
+test('pitchToRadarColor matches exact weather-radar stops, clamps extremes, and interpolates', () => {
+  assert.equal(pitchToRadarColor(-8), 'rgb(59,130,246)');
+  assert.equal(pitchToRadarColor(0), 'rgb(59,130,246)');
+  assert.equal(pitchToRadarColor(4), 'rgb(6,182,212)');
+  assert.equal(pitchToRadarColor(10), 'rgb(34,197,94)');
+  assert.equal(pitchToRadarColor(17), 'rgb(234,179,8)');
+  assert.equal(pitchToRadarColor(24), 'rgb(249,115,22)');
+  assert.equal(pitchToRadarColor(32), 'rgb(239,68,68)');
+  assert.equal(pitchToRadarColor(40), 'rgb(217,70,239)');
+  assert.equal(pitchToRadarColor(55), 'rgb(217,70,239)');
+  // Midpoint between 0° (59,130,246) and 4° (6,182,212) -> (33,156,229)
+  assert.equal(pitchToRadarColor(2), 'rgb(33,156,229)');
+});
+
+test('buildTrailProfile renders radar gradient, ft scales, Altitude/Grade views, and scrub samples', () => {
+  const grizzlyRidge = graph.trails.find((t) => t.id === 'grizzly-ridge');
+  assert.ok(grizzlyRidge && grizzlyRidge.profile);
+
+  const alt = buildTrailProfile(grizzlyRidge.profile, 'altitude');
+  assert.ok(alt.model && alt.html.includes('<linearGradient id="sn-radar-trail"'));
+  assert.ok(alt.html.includes('sn-radar-bar'));
+  assert.ok(alt.html.includes('ft'));
+  assert.ok(alt.html.includes('Altitude'));
+  assert.ok(!alt.html.includes('sn-radar-lift-key'));
+  for (const frac of [0, 0.5, 1]) {
+    const s = lookupProfileSample(alt.model, frac);
+    assert.ok(s && s.kind === 'ski');
+    assert.ok(Number.isFinite(s.eleM) && Number.isFinite(s.deg) && Number.isFinite(s.gradePct));
+    assert.ok(s.xPct >= 0 && s.xPct <= 100 && s.yPct >= 0 && s.yPct <= 100);
+    assert.match(s.color, /^rgb\(\d+,\d+,\d+\)$/);
+  }
+
+  const grd = buildTrailProfile(grizzlyRidge.profile, 'grade');
+  assert.ok(grd.model && grd.model.mode === 'grade');
+  assert.ok(grd.html.includes('0°') && grd.html.includes(`${grd.model.yMaxDeg}°`));
+  const sMid = lookupProfileSample(grd.model, 0.5);
+  assert.ok(sMid && sMid.yPct >= 0 && sMid.yPct <= 100);
+});
+
+test('buildRouteProfile renders per-leg gradients, red dashed lift riser, Lift legend, and scrub lookup', () => {
+  const grizzlyRidge = graph.trails.find((t) => t.id === 'grizzly-ridge');
+  assert.ok(grizzlyRidge && grizzlyRidge.profile);
+  const stepM = Math.max(1, Number(grizzlyRidge.profile.stepM || 10));
+  const eles = [Number(grizzlyRidge.profile.startEleM || 0)];
+  const grades = [];
+  for (const dInt of grizzlyRidge.profile.dm) {
+    const dm = Number(dInt) / 10;
+    eles.push(eles[eles.length - 1] + dm);
+    grades.push(Math.atan2(-dm, stepM) * (180 / Math.PI));
+  }
+  const legs = [
+    {
+      kind: 'lift',
+      name: 'Polar Express',
+      stepIndex: 0,
+      startEleM: 2296,
+      endEleM: 2585,
+      distanceM: 1200,
+      durationSec: 260,
+      stepM: 1200,
+      elevationsM: [2296, 2585],
+      gradesDeg: [],
+    },
+    {
+      kind: 'ski',
+      name: 'Grizzly Ridge',
+      stepIndex: 1,
+      startEleM: eles[0],
+      endEleM: eles[eles.length - 1],
+      distanceM: grades.length * stepM,
+      durationSec: 120,
+      stepM,
+      elevationsM: eles,
+      gradesDeg: grades,
+    },
+  ];
+
+  const route = buildRouteProfile(legs, 'altitude');
+  assert.ok(route.model && route.html.includes('<linearGradient id="sn-radar-leg-1"'));
+  assert.ok(route.html.includes('var(--lift-red)'));
+  assert.ok(route.html.includes('sn-radar-lift-key'));
+  assert.ok(route.html.includes('ft') && route.html.includes('1 lift'));
+
+  const sLift = lookupProfileSample(route.model, 0.01);
+  assert.ok(sLift && sLift.kind === 'lift' && sLift.name === 'Polar Express');
+  assert.equal(sLift.color, 'var(--lift-red)');
+
+  const sSki = lookupProfileSample(route.model, 0.6);
+  assert.ok(sSki && sSki.kind === 'ski' && sSki.name === 'Grizzly Ridge');
+  assert.match(sSki.color, /^rgb\(\d+,\d+,\d+\)$/);
+  assert.ok(sSki.distM > 0 && Number.isFinite(sSki.eleM));
+
+  const routeGrade = buildRouteProfile(legs, 'grade');
+  assert.ok(routeGrade.model && routeGrade.model.mode === 'grade');
+  assert.ok(routeGrade.html.includes('var(--lift-red)'));
 });

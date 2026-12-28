@@ -552,12 +552,23 @@ async function main() {
         hasPinCoords: Boolean(inspected && Number.isFinite(inspected.lon) && Number.isFinite(inspected.lat)),
         hasTerrainStats: Boolean(sheet && sheet.querySelector('.sn-terrain-stats')),
         hasProfileSvg: Boolean(sheet && sheet.querySelector('.sn-profile-svg')),
+        hasRadarBar: Boolean(sheet && sheet.querySelector('.sn-radar-bar')),
+        hasYAxis: Boolean(sheet && sheet.querySelector('.sn-profile-yaxis')),
+        hasFeetUnit: Boolean(sheet && sheet.textContent.includes('ft')),
       };
     });
     if (placeCheck.width <= 0 || placeCheck.height <= 0 || placeCheck.top < 180) {
       throw new Error(`10-ui-place-sheet: invalid sheet geometry: ${JSON.stringify(placeCheck)}`);
     }
-    if (!placeCheck.text.includes('Grizzly Ridge') || !placeCheck.hasPinCoords || !placeCheck.hasTerrainStats || !placeCheck.hasProfileSvg) {
+    if (
+      !placeCheck.text.includes('Grizzly Ridge') ||
+      !placeCheck.hasPinCoords ||
+      !placeCheck.hasTerrainStats ||
+      !placeCheck.hasProfileSvg ||
+      !placeCheck.hasRadarBar ||
+      !placeCheck.hasYAxis ||
+      !placeCheck.hasFeetUnit
+    ) {
       throw new Error(`10-ui-place-sheet: missing Grizzly Ridge stats/profile state: ${JSON.stringify(placeCheck)}`);
     }
     await page.screenshot({ path: path.join(outDir, '10-ui-place-sheet.png'), timeout: 60000 });
@@ -605,10 +616,19 @@ async function main() {
       const sheet = document.querySelector('.sn-sheet[data-sheet="directions"]');
       return {
         hasRouteSvg: Boolean(sheet && sheet.querySelector('.sn-profile-svg.is-route')),
+        hasRadarBar: Boolean(sheet && sheet.querySelector('.sn-radar-bar')),
+        hasLiftKey: Boolean(sheet && sheet.querySelector('.sn-radar-lift-key')),
+        hasFeetUnit: Boolean(sheet && sheet.textContent.includes('ft')),
         altRows: sheet ? sheet.querySelectorAll('.sn-alt-row').length : 0,
       };
     });
-    if (!dirExpandedCheck.hasRouteSvg || dirExpandedCheck.altRows < 1) {
+    if (
+      !dirExpandedCheck.hasRouteSvg ||
+      !dirExpandedCheck.hasRadarBar ||
+      !dirExpandedCheck.hasLiftKey ||
+      !dirExpandedCheck.hasFeetUnit ||
+      dirExpandedCheck.altRows < 1
+    ) {
       throw new Error(`11-ui-directions-dusk expanded check failed: ${JSON.stringify(dirExpandedCheck)}`);
     }
 

@@ -1,6 +1,544 @@
 (() => {
   'use strict';
 
+  const METERS_TO_FEET = 3.28084;
+  const RADAR_MAX_DEG = 40;
+  const RADAR_STOPS = [
+    { deg: 0, rgb: [59, 130, 246] },   // #3b82f6 Blue — flat / uphill
+    { deg: 4, rgb: [6, 182, 212] },    // #06b6d4 Cyan — cat-track / glide
+    { deg: 10, rgb: [34, 197, 94] },   // #22c55e Green — easy
+    { deg: 17, rgb: [234, 179, 8] },   // #eab308 Yellow — moderate
+    { deg: 24, rgb: [249, 115, 22] },  // #f97316 Orange — steep blue / black
+    { deg: 32, rgb: [239, 68, 68] },   // #ef4444 Red — steep black
+    { deg: 40, rgb: [217, 70, 239] },  // #d946ef Magenta — extreme / 2× black
+  ];
+
+  function escHtml(val) {
+    if (val == null) return '';
+    return String(val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatEleFt(m) {
+    return `${Math.round((Number(m) || 0) * METERS_TO_FEET).toLocaleString('en-US')} ft`;
+  }
+
+  function formatVertFt(m) {
+    return `${Math.round(Math.abs(Number(m) || 0) * METERS_TO_FEET).toLocaleString('en-US')} ft`;
+  }
+
+  function formatDist(m) {
+    const v = Number(m) || 0;
+    if (v <= 0) return '0 ft';
+    const ft = v * METERS_TO_FEET;
+    if (ft < 2640) return `${Math.round(ft).toLocaleString('en-US')} ft`;
+    return `${(ft / 5280).toFixed(1)} mi`;
+  }
+
+  function pitchToRadarColor(deg) {
+    const d = Number.isFinite(Number(deg)) ? Number(deg) : 0;
+    const clamped = Math.max(0, Math.min(RADAR_MAX_DEG, d));
+    for (let i = 1; i < RADAR_STOPS.length; i++) {
+      const lo = RADAR_STOPS[i - 1];
+      const hi = RADAR_STOPS[i];
+      if (clamped <= hi.deg) {
+        const t = hi.deg > lo.deg ? (clamped - lo.deg) / (hi.deg - lo.deg) : 0;
+        const r = Math.round(lo.rgb[0] + (hi.rgb[0] - lo.rgb[0]) * t);
+        const g = Math.round(lo.rgb[1] + (hi.rgb[1] - lo.rgb[1]) * t);
+        const b = Math.round(lo.rgb[2] + (hi.rgb[2] - lo.rgb[2]) * t);
+        return `rgb(${r},${g},${b})`;
+      }
+    }
+    const last = RADAR_STOPS[RADAR_STOPS.length - 1].rgb;
+    return `rgb(${last[0]},${last[1]},${last[2]})`;
+  }
+
+  function buildGradientStops(grades) {
+    if (!Array.isArray(grades) || grades.length === 0) {
+      const c = pitchToRadarColor(0);
+      return `<stop offset="0%" stop-color="${c}"/><stop offset="100%" stop-color="${c}"/>`;
+    }
+    const n = grades.length;
+    const parts = [`<stop offset="0%" stop-color="${pitchToRadarColor(grades[0])}"/>`];
+    for (let i = 0; i < n; i++) {
+      const pct = (((i + 0.5) / n) * 100).toFixed(2);
+      parts.push(`<stop offset="${pct}%" stop-color="${pitchToRadarColor(grades[i])}"/>`);
+    }
+    parts.push(`<stop offset="100%" stop-color="${pitchToRadarColor(grades[n - 1])}"/>`);
+    return parts.join('');
+  }
+
+  function renderProfileHeadHtml(defaultReadoutHtml, mode) {
+    const isGrade = mode === 'grade';
+    return `
+      <div class="sn-profile-head">
+        <div class="sn-profile-readout" data-profile-readout>${defaultReadoutHtml}</div>
+        <div class="sn-profile-mode" role="tablist" aria-label="Profile view">
+          <button type="button" role="tab" aria-selected="${!isGrade}" class="sn-profile-tab ${!isGrade ? 'is-active' : ''}" data-act="profile-mode" data-mode="altitude">Altitude</button>
+          <button type="button" role="tab" aria-selected="${isGrade}" class="sn-profile-tab ${isGrade ? 'is-active' : ''}" data-act="profile-mode" data-mode="grade">Grade</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRadarLegendHtml(hasLifts) {
+    const liftKey = hasLifts
+      ? `<span class="sn-radar-lift-key"><span class="sn-radar-lift-dash" aria-hidden="true"></span>Lift</span>`
+      : '';
+    return `
+      <div class="sn-radar-legend">
+        <div class="sn-radar-bar-wrap">
+          <div class="sn-radar-bar" aria-hidden="true"></div>
+          <div class="sn-radar-ticks">
+            <span>0° Flat</span>
+            <span>10°</span>
+            <span>20°</span>
+            <span>30°</span>
+            <span>40°+</span>
+          </div>
+        </div>
+        ${liftKey}
+      </div>
+    `;
+  }
+
+  function buildTrailProfile(profile, chartMode = 'altitude') {
+    if (!profile || !Array.isArray(profile.dm) || profile.dm.length === 0) {
+      return { html: '', model: null };
+    }
+    const mode = chartMode === 'grade' ? 'grade' : 'altitude';
+    const W = 320;
+    const H = 68;
+    const padT = 6;
+    const padB = 4;
+    const drawH = H - padT - padB;
+    const stepM = Math.max(1, Number(profile.stepM || 10));
+    const eles = [Number(profile.startEleM || 0)];
+    const grades = [];
+    for (const dInt of profile.dm) {
+      const dm = Number(dInt) / 10;
+      eles.push(eles[eles.length - 1] + dm);
+      grades.push(Math.atan2(-dm, stepM) * (180 / Math.PI));
+    }
+    const totalDistM = grades.length * stepM;
+    const minE = Math.min(...eles);
+    const maxE = Math.max(...eles);
+    const span = Math.max(15, maxE - minE);
+    const maxGrade = Math.max(0, ...grades);
+    const yMaxDeg = Math.min(60, Math.max(35, Math.ceil(maxGrade / 5) * 5));
+    const xAt = (i) => (i / Math.max(1, grades.length)) * W;
+    const yAtEle = (e) => padT + drawH - ((e - minE) / span) * drawH;
+    const yAtDeg = (g) => padT + drawH - (Math.max(0, Math.min(yMaxDeg, g)) / yMaxDeg) * drawH;
+
+    let gridLines;
+    let yLabels;
+    let linePts;
+    if (mode === 'grade') {
+      const g25 = yAtDeg(25).toFixed(1);
+      const g15 = yAtDeg(15).toFixed(1);
+      const g0 = yAtDeg(0).toFixed(1);
+      gridLines = [
+        `<line x1="0" y1="${g25}" x2="${W}" y2="${g25}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${g15}" x2="${W}" y2="${g15}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${g0}" x2="${W}" y2="${g0}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+      ].join('');
+      yLabels = [`${yMaxDeg}°`, `${Math.round(yMaxDeg / 2)}°`, '0°'];
+      const pts = [`0.0,${yAtDeg(grades[0]).toFixed(1)}`];
+      for (let i = 0; i < grades.length; i++) {
+        pts.push(`${xAt(i + 0.5).toFixed(1)},${yAtDeg(grades[i]).toFixed(1)}`);
+      }
+      pts.push(`${W.toFixed(1)},${yAtDeg(grades[grades.length - 1]).toFixed(1)}`);
+      linePts = pts.join(' ');
+    } else {
+      const yTop = padT.toFixed(1);
+      const yMid = (padT + drawH / 2).toFixed(1);
+      const yBot = (padT + drawH).toFixed(1);
+      gridLines = [
+        `<line x1="0" y1="${yTop}" x2="${W}" y2="${yTop}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${yMid}" x2="${W}" y2="${yMid}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${yBot}" x2="${W}" y2="${yBot}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+      ].join('');
+      yLabels = [formatEleFt(maxE), formatEleFt((maxE + minE) / 2), formatEleFt(minE)];
+      linePts = eles.map((e, i) => `${xAt(i).toFixed(1)},${yAtEle(e).toFixed(1)}`).join(' ');
+    }
+
+    const gradId = 'sn-radar-trail';
+    const delta = eles[eles.length - 1] - eles[0];
+    const defaultReadoutHtml = `${formatEleFt(eles[0])} → ${formatEleFt(eles[eles.length - 1])} · ${delta > 0 ? '↑' : '↓'}${formatVertFt(delta)}`;
+    const ariaLabel = mode === 'grade'
+      ? 'Trail steepness grade profile'
+      : 'Trail elevation and steepness profile';
+
+    const html = `
+      <div class="sn-profile-wrap">
+        ${renderProfileHeadHtml(defaultReadoutHtml, mode)}
+        <div class="sn-profile-body">
+          <div class="sn-profile-yaxis" aria-hidden="true">
+            <span>${yLabels[0]}</span>
+            <span>${yLabels[1]}</span>
+            <span>${yLabels[2]}</span>
+          </div>
+          <div class="sn-profile-plot" data-profile-key="trail">
+            <svg class="sn-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
+              <defs>
+                <linearGradient id="${gradId}" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">
+                  ${buildGradientStops(grades)}
+                </linearGradient>
+              </defs>
+              ${gridLines}
+              <polygon points="${linePts} ${W},${H} 0,${H}" fill="url(#${gradId})" fill-opacity="0.86"/>
+              <polyline points="${linePts}" fill="none" stroke="var(--bg-subtle)" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+              <polyline points="${linePts}" fill="none" stroke="var(--text-primary)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <div class="sn-profile-cursor" aria-hidden="true"></div>
+            <div class="sn-profile-dot" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="sn-profile-xaxis">
+          <span>0 ft</span>
+          <span>${escHtml(formatDist(totalDistM / 2))}</span>
+          <span>${escHtml(formatDist(totalDistM))}</span>
+        </div>
+        ${renderRadarLegendHtml(false)}
+      </div>
+    `;
+
+    const model = {
+      type: 'trail',
+      mode,
+      W,
+      H,
+      padT,
+      padB,
+      drawH,
+      minE,
+      maxE,
+      span,
+      yMaxDeg,
+      stepM,
+      totalDistM,
+      eles,
+      grades,
+      defaultReadoutHtml,
+    };
+    return { html, model };
+  }
+
+  function buildRouteProfile(profileLegs, chartMode = 'altitude') {
+    if (!Array.isArray(profileLegs) || profileLegs.length === 0) {
+      return { html: '', model: null };
+    }
+    const mode = chartMode === 'grade' ? 'grade' : 'altitude';
+    const W = 320;
+    const H = 88;
+    const padT = 6;
+    const padB = 4;
+    const drawH = H - padT - padB;
+    const liftPx = 22;
+    const liftCount = profileLegs.filter((l) => l.kind === 'lift').length;
+    const totalSkiDist = profileLegs
+      .filter((l) => l.kind !== 'lift')
+      .reduce((s, l) => s + Math.max(10, Number(l.distanceM || 0)), 0);
+    const allEles = [];
+    const allGrades = [];
+    for (const l of profileLegs) {
+      for (const e of l.elevationsM || []) allEles.push(Number(e));
+      if (l.kind !== 'lift') {
+        for (const g of l.gradesDeg || []) allGrades.push(Number(g));
+      }
+    }
+    if (allEles.length < 2) {
+      return { html: '', model: null };
+    }
+
+    const minE = Math.min(...allEles);
+    const maxE = Math.max(...allEles);
+    const span = Math.max(20, maxE - minE);
+    const maxGrade = allGrades.length ? Math.max(0, ...allGrades) : 0;
+    const yMaxDeg = Math.min(60, Math.max(35, Math.ceil(maxGrade / 5) * 5));
+    const yAtEle = (e) => padT + drawH - ((e - minE) / span) * drawH;
+    const yAtDeg = (g) => padT + drawH - (Math.max(0, Math.min(yMaxDeg, g)) / yMaxDeg) * drawH;
+
+    // Allocate horizontal widths and normalize to exact W
+    const rawLiftW = liftCount * liftPx;
+    const availSkiW = Math.max(60, W - rawLiftW);
+    const rawWidths = profileLegs.map((leg) => (
+      leg.kind === 'lift'
+        ? liftPx
+        : Math.max(8, (Math.max(10, Number(leg.distanceM || 0)) / Math.max(1, totalSkiDist)) * availSkiW)
+    ));
+    const rawTotalW = rawWidths.reduce((s, w) => s + w, 0) || W;
+    const wScale = W / rawTotalW;
+
+    let curX = 0;
+    let skiDistBeforeM = 0;
+    const defsParts = [];
+    const bodyParts = [];
+    const modelLegs = [];
+
+    profileLegs.forEach((leg, legIdx) => {
+      const w = rawWidths[legIdx] * wScale;
+      const x0 = curX;
+      const x1 = legIdx === profileLegs.length - 1 ? W : curX + w;
+      const segW = Math.max(1, x1 - x0);
+      curX = x1;
+      const stepIdx = Number(leg.stepIndex || 0);
+
+      if (leg.kind === 'lift') {
+        const sEle = Number(leg.startEleM != null ? leg.startEleM : minE);
+        const eEle = Number(leg.endEleM != null ? leg.endEleM : minE);
+        const lineSvg = mode === 'grade'
+          ? `<line x1="${((x0 + x1) * 0.5).toFixed(1)}" y1="${padT.toFixed(1)}" x2="${((x0 + x1) * 0.5).toFixed(1)}" y2="${(H - padB).toFixed(1)}" stroke="var(--lift-red)" stroke-width="2" stroke-dasharray="4,3" vector-effect="non-scaling-stroke"/>`
+          : `<line x1="${x0.toFixed(1)}" y1="${yAtEle(sEle).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${yAtEle(eEle).toFixed(1)}" stroke="var(--lift-red)" stroke-width="2" stroke-dasharray="4,3" vector-effect="non-scaling-stroke"/>`;
+        bodyParts.push(`
+          <g class="sn-profile-hit" data-act="focus-step" data-step-idx="${stepIdx}">
+            <rect x="${x0.toFixed(1)}" y="0" width="${segW.toFixed(1)}" height="${H}" fill="var(--red-tint)"/>
+            ${lineSvg}
+          </g>
+        `);
+        modelLegs.push({
+          kind: 'lift',
+          name: leg.name || 'Lift',
+          stepIndex: stepIdx,
+          x0,
+          x1,
+          startEleM: sEle,
+          endEleM: eEle,
+          skiDistBeforeM,
+          distanceM: 0,
+        });
+        return;
+      }
+
+      const eles = Array.isArray(leg.elevationsM) && leg.elevationsM.length >= 2
+        ? leg.elevationsM.map(Number)
+        : [Number(leg.startEleM != null ? leg.startEleM : minE), Number(leg.endEleM != null ? leg.endEleM : minE)];
+      const grades = Array.isArray(leg.gradesDeg) && leg.gradesDeg.length === eles.length - 1
+        ? leg.gradesDeg.map(Number)
+        : new Array(eles.length - 1).fill(0);
+      const legDistM = Math.max(10, Number(leg.distanceM || 0));
+      const gradId = `sn-radar-leg-${legIdx}`;
+      defsParts.push(`
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">
+          ${buildGradientStops(grades)}
+        </linearGradient>
+      `);
+
+      let linePts;
+      if (mode === 'grade') {
+        const pts = [`${x0.toFixed(1)},${yAtDeg(grades[0]).toFixed(1)}`];
+        for (let i = 0; i < grades.length; i++) {
+          const px = x0 + ((i + 0.5) / grades.length) * segW;
+          pts.push(`${px.toFixed(1)},${yAtDeg(grades[i]).toFixed(1)}`);
+        }
+        pts.push(`${x1.toFixed(1)},${yAtDeg(grades[grades.length - 1]).toFixed(1)}`);
+        linePts = pts.join(' ');
+      } else {
+        linePts = eles.map((e, i) => `${(x0 + (i / Math.max(1, grades.length)) * segW).toFixed(1)},${yAtEle(e).toFixed(1)}`).join(' ');
+      }
+
+      bodyParts.push(`
+        <g class="sn-profile-hit" data-act="focus-step" data-step-idx="${stepIdx}">
+          <polygon points="${linePts} ${x1.toFixed(1)},${H} ${x0.toFixed(1)},${H}" fill="url(#${gradId})" fill-opacity="0.86"/>
+          <polyline points="${linePts}" fill="none" stroke="var(--bg-subtle)" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          <polyline points="${linePts}" fill="none" stroke="var(--text-primary)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          <rect x="${x0.toFixed(1)}" y="0" width="${segW.toFixed(1)}" height="${H}" fill="transparent"/>
+        </g>
+      `);
+      modelLegs.push({
+        kind: 'ski',
+        name: leg.name || 'Ski',
+        stepIndex: stepIdx,
+        x0,
+        x1,
+        eles,
+        grades,
+        skiDistBeforeM,
+        distanceM: legDistM,
+      });
+      skiDistBeforeM += legDistM;
+    });
+
+    let gridLines;
+    let yLabels;
+    if (mode === 'grade') {
+      const g25 = yAtDeg(25).toFixed(1);
+      const g15 = yAtDeg(15).toFixed(1);
+      const g0 = yAtDeg(0).toFixed(1);
+      gridLines = [
+        `<line x1="0" y1="${g25}" x2="${W}" y2="${g25}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${g15}" x2="${W}" y2="${g15}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${g0}" x2="${W}" y2="${g0}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+      ].join('');
+      yLabels = [`${yMaxDeg}°`, `${Math.round(yMaxDeg / 2)}°`, '0°'];
+    } else {
+      const yTop = padT.toFixed(1);
+      const yMid = (padT + drawH / 2).toFixed(1);
+      const yBot = (padT + drawH).toFixed(1);
+      gridLines = [
+        `<line x1="0" y1="${yTop}" x2="${W}" y2="${yTop}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${yMid}" x2="${W}" y2="${yMid}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+        `<line x1="0" y1="${yBot}" x2="${W}" y2="${yBot}" stroke="var(--border-strong)" stroke-dasharray="2,3" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
+      ].join('');
+      yLabels = [formatEleFt(maxE), formatEleFt((maxE + minE) / 2), formatEleFt(minE)];
+    }
+
+    const defaultReadoutHtml = `${formatEleFt(minE)} – ${formatEleFt(maxE)} · tap or drag`;
+    const midLabel = liftCount > 0
+      ? `${liftCount} ${liftCount === 1 ? 'lift' : 'lifts'}`
+      : formatDist(totalSkiDist / 2);
+    const ariaLabel = mode === 'grade'
+      ? 'Route steepness grade profile'
+      : 'Route elevation and steepness profile';
+
+    const html = `
+      <div class="sn-profile-wrap">
+        ${renderProfileHeadHtml(defaultReadoutHtml, mode)}
+        <div class="sn-profile-body">
+          <div class="sn-profile-yaxis" aria-hidden="true">
+            <span>${yLabels[0]}</span>
+            <span>${yLabels[1]}</span>
+            <span>${yLabels[2]}</span>
+          </div>
+          <div class="sn-profile-plot" data-profile-key="route">
+            <svg class="sn-profile-svg is-route" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
+              <defs>${defsParts.join('')}</defs>
+              ${gridLines}
+              ${bodyParts.join('')}
+            </svg>
+            <div class="sn-profile-cursor" aria-hidden="true"></div>
+            <div class="sn-profile-dot" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="sn-profile-xaxis">
+          <span>0 ft</span>
+          <span>${escHtml(midLabel)}</span>
+          <span>${escHtml(formatDist(totalSkiDist))} ski</span>
+        </div>
+        ${renderRadarLegendHtml(liftCount > 0)}
+      </div>
+    `;
+
+    const model = {
+      type: 'route',
+      mode,
+      W,
+      H,
+      padT,
+      padB,
+      drawH,
+      minE,
+      maxE,
+      span,
+      yMaxDeg,
+      liftCount,
+      totalSkiDist,
+      legs: modelLegs,
+      defaultReadoutHtml,
+    };
+    return { html, model };
+  }
+
+  function lookupProfileSample(model, frac) {
+    if (!model) return null;
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const yAtEle = (e) => model.padT + model.drawH - ((e - model.minE) / model.span) * model.drawH;
+    const yAtDeg = (g) => model.padT + model.drawH - (Math.max(0, Math.min(model.yMaxDeg, g)) / model.yMaxDeg) * model.drawH;
+
+    if (model.type === 'trail') {
+      const n = model.grades.length;
+      if (n === 0) return null;
+      const pos = f * n;
+      const segIdx = Math.min(n - 1, Math.floor(pos));
+      const segT = pos - segIdx;
+      const eleM = model.eles[segIdx] + (model.eles[segIdx + 1] - model.eles[segIdx]) * segT;
+      const deg = model.grades[segIdx];
+      const gradePct = Math.round(Math.tan((deg * Math.PI) / 180) * 100);
+      const yPx = model.mode === 'grade' ? yAtDeg(deg) : yAtEle(eleM);
+      return {
+        kind: 'ski',
+        xPct: f * 100,
+        yPct: (yPx / model.H) * 100,
+        eleM,
+        distM: f * model.totalDistM,
+        deg,
+        gradePct,
+        color: pitchToRadarColor(deg),
+      };
+    }
+
+    if (model.type === 'route') {
+      const legs = model.legs || [];
+      if (legs.length === 0) return null;
+      const x = f * model.W;
+      let leg = legs[legs.length - 1];
+      for (const candidate of legs) {
+        if (x >= candidate.x0 && x <= candidate.x1) {
+          leg = candidate;
+          break;
+        }
+      }
+      const localF = leg.x1 > leg.x0 ? Math.max(0, Math.min(1, (x - leg.x0) / (leg.x1 - leg.x0))) : 0;
+      if (leg.kind === 'lift') {
+        const eleM = leg.startEleM + (leg.endEleM - leg.startEleM) * localF;
+        const yPx = model.mode === 'grade' ? model.padT + model.drawH * 0.5 : yAtEle(eleM);
+        return {
+          kind: 'lift',
+          name: leg.name,
+          xPct: f * 100,
+          yPct: (yPx / model.H) * 100,
+          eleM,
+          startEleM: leg.startEleM,
+          endEleM: leg.endEleM,
+          distM: leg.skiDistBeforeM,
+          color: 'var(--lift-red)',
+        };
+      }
+      const n = leg.grades.length;
+      if (n === 0) return null;
+      const pos = localF * n;
+      const segIdx = Math.min(n - 1, Math.floor(pos));
+      const segT = pos - segIdx;
+      const eleM = leg.eles[segIdx] + (leg.eles[segIdx + 1] - leg.eles[segIdx]) * segT;
+      const deg = leg.grades[segIdx];
+      const gradePct = Math.round(Math.tan((deg * Math.PI) / 180) * 100);
+      const yPx = model.mode === 'grade' ? yAtDeg(deg) : yAtEle(eleM);
+      return {
+        kind: 'ski',
+        name: leg.name,
+        xPct: f * 100,
+        yPct: (yPx / model.H) * 100,
+        eleM,
+        distM: leg.skiDistBeforeM + localF * leg.distanceM,
+        deg,
+        gradePct,
+        color: pitchToRadarColor(deg),
+      };
+    }
+
+    return null;
+  }
+
+  if (typeof module !== 'undefined' && module.exports && typeof window === 'undefined') {
+    module.exports = {
+      METERS_TO_FEET,
+      RADAR_MAX_DEG,
+      RADAR_STOPS,
+      formatEleFt,
+      formatVertFt,
+      formatDist,
+      pitchToRadarColor,
+      buildTrailProfile,
+      buildRouteProfile,
+      lookupProfileSample,
+    };
+    return;
+  }
+
   const params = new URLSearchParams(window.location.search);
   const snapshotMode = params.get('snapshot') === '1';
   const uiDisabled = params.get('ui') === '0' || (snapshotMode && params.get('ui') !== '1');
@@ -90,16 +628,8 @@
   let lastPaddingKey = '';
   let mapUnsub = null;
   let activeRenderKey = '';
-
-  function escHtml(val) {
-    if (val == null) return '';
-    return String(val)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  let profileChartMode = 'altitude';
+  let activeProfileModels = {};
 
   function send(msg) {
     if (window.SkiNavBridge && typeof window.SkiNavBridge.postMessage === 'function') {
@@ -119,13 +649,6 @@
     const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     const n = parseFloat(raw);
     return Number.isFinite(n) ? n : 0;
-  }
-
-  function formatDist(m) {
-    const v = Number(m) || 0;
-    if (v <= 0) return '0 m';
-    if (v < 1000) return `${Math.round(v)} m`;
-    return `${(v / 1000).toFixed(1)} km`;
   }
 
   function formatEtaMin(sec) {
@@ -391,155 +914,6 @@
     `;
   }
 
-  function flatThresholdDeg() {
-    const isBoard = state && state.prefs && state.prefs.riderMode === 'BOARD';
-    return Math.atan(isBoard ? 0.07 : 0.04) * (180 / Math.PI);
-  }
-
-  function pitchBandFill(deg, flatDeg, patId) {
-    if (deg < flatDeg) return `url(#${patId})`;
-    if (deg < 15) return 'var(--profile-gentle)';
-    if (deg <= 25) return 'var(--accent)';
-    return 'var(--text-primary)';
-  }
-
-  function renderTrailSparklineSvg(profile) {
-    if (!profile || !Array.isArray(profile.dm) || profile.dm.length === 0) return '';
-    const W = 320;
-    const H = 48;
-    const padT = 5;
-    const padB = 3;
-    const drawH = H - padT - padB;
-    const stepM = Math.max(1, Number(profile.stepM || 10));
-    const eles = [Number(profile.startEleM || 0)];
-    const grades = [];
-    for (const dInt of profile.dm) {
-      const dm = Number(dInt) / 10;
-      eles.push(eles[eles.length - 1] + dm);
-      grades.push(Math.atan2(-dm, stepM) * (180 / Math.PI));
-    }
-    const minE = Math.min(...eles);
-    const maxE = Math.max(...eles);
-    const span = Math.max(15, maxE - minE);
-    const xAt = (i) => (i / Math.max(1, grades.length)) * W;
-    const yAt = (e) => padT + drawH - ((e - minE) / span) * drawH;
-    const flatDeg = flatThresholdDeg();
-    const patId = 'sn-hatch-trail';
-    const bands = grades.map((g, i) => {
-      const x0 = xAt(i).toFixed(1);
-      const x1 = xAt(i + 1).toFixed(1);
-      const y0 = yAt(eles[i]).toFixed(1);
-      const y1 = yAt(eles[i + 1]).toFixed(1);
-      return `<polygon points="${x0},${y0} ${x1},${y1} ${x1},${H} ${x0},${H}" fill="${pitchBandFill(g, flatDeg, patId)}"/>`;
-    }).join('');
-    const linePts = eles.map((e, i) => `${xAt(i).toFixed(1)},${yAt(e).toFixed(1)}`).join(' ');
-    return `
-      <div class="sn-profile-wrap">
-        <svg class="sn-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Trail elevation and steepness profile">
-          <defs>
-            <pattern id="${patId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="6" height="6" fill="var(--amber-tint)"/>
-              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--amber)" stroke-width="2"/>
-            </pattern>
-          </defs>
-          ${bands}
-          <polyline points="${linePts}" fill="none" stroke="var(--text-primary)" stroke-width="2" stroke-linejoin="round"/>
-        </svg>
-        <div class="sn-profile-labels">
-          <span>${Math.round(eles[0])} m</span>
-          <span>${Math.round(eles[eles.length - 1])} m</span>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderRouteProfileSvg(profileLegs) {
-    if (!Array.isArray(profileLegs) || profileLegs.length === 0) return '';
-    const W = 320;
-    const H = 64;
-    const padT = 6;
-    const padB = 4;
-    const drawH = H - padT - padB;
-    const liftPx = 20;
-    const liftCount = profileLegs.filter((l) => l.kind === 'lift').length;
-    const totalSkiDist = profileLegs
-      .filter((l) => l.kind !== 'lift')
-      .reduce((s, l) => s + Math.max(10, Number(l.distanceM || 0)), 0);
-    const availSkiW = Math.max(60, W - liftCount * liftPx);
-    const allEles = [];
-    for (const l of profileLegs) {
-      for (const e of l.elevationsM || []) allEles.push(Number(e));
-    }
-    if (allEles.length < 2) return '';
-    const minE = Math.min(...allEles);
-    const maxE = Math.max(...allEles);
-    const span = Math.max(20, maxE - minE);
-    const yAt = (e) => padT + drawH - ((e - minE) / span) * drawH;
-    const flatDeg = flatThresholdDeg();
-    const patId = 'sn-hatch-route';
-
-    let curX = 0;
-    const body = profileLegs.map((leg) => {
-      const stepIdx = Number(leg.stepIndex || 0);
-      if (leg.kind === 'lift') {
-        const x0 = curX;
-        const x1 = curX + liftPx;
-        curX = x1;
-        const y0 = yAt(Number(leg.startEleM || minE));
-        const y1 = yAt(Number(leg.endEleM || minE));
-        return `
-          <g class="sn-profile-hit" data-act="focus-step" data-step-idx="${stepIdx}">
-            <rect x="${x0.toFixed(1)}" y="0" width="${liftPx}" height="${H}" fill="transparent"/>
-            <line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="var(--lift-red)" stroke-width="2" stroke-dasharray="3,2"/>
-            <circle cx="${((x0 + x1) * 0.5).toFixed(1)}" cy="${((y0 + y1) * 0.5).toFixed(1)}" r="2.2" fill="var(--lift-red)"/>
-          </g>
-        `;
-      }
-      const w = Math.max(8, (Math.max(10, Number(leg.distanceM || 0)) / Math.max(1, totalSkiDist)) * availSkiW);
-      const xStart = curX;
-      curX += w;
-      const eles = Array.isArray(leg.elevationsM) && leg.elevationsM.length >= 2
-        ? leg.elevationsM.map(Number)
-        : [Number(leg.startEleM || minE), Number(leg.endEleM || minE)];
-      const grades = Array.isArray(leg.gradesDeg) && leg.gradesDeg.length === eles.length - 1
-        ? leg.gradesDeg.map(Number)
-        : new Array(eles.length - 1).fill(0);
-      const segs = grades.map((g, i) => {
-        const x0 = xStart + (i / grades.length) * w;
-        const x1 = xStart + ((i + 1) / grades.length) * w;
-        const y0 = yAt(eles[i]);
-        const y1 = yAt(eles[i + 1]);
-        return `<polygon points="${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x1.toFixed(1)},${H} ${x0.toFixed(1)},${H}" fill="${pitchBandFill(g, flatDeg, patId)}"/>`;
-      }).join('');
-      const pts = eles.map((e, i) => `${(xStart + (i / Math.max(1, grades.length)) * w).toFixed(1)},${yAt(e).toFixed(1)}`).join(' ');
-      return `
-        <g class="sn-profile-hit" data-act="focus-step" data-step-idx="${stepIdx}">
-          ${segs}
-          <polyline points="${pts}" fill="none" stroke="var(--text-primary)" stroke-width="2" stroke-linejoin="round"/>
-          <rect x="${xStart.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${H}" fill="transparent"/>
-        </g>
-      `;
-    }).join('');
-
-    return `
-      <div class="sn-profile-wrap">
-        <svg class="sn-profile-svg is-route" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Route elevation and steepness profile">
-          <defs>
-            <pattern id="${patId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="6" height="6" fill="var(--amber-tint)"/>
-              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--amber)" stroke-width="2"/>
-            </pattern>
-          </defs>
-          ${body}
-        </svg>
-        <div class="sn-profile-labels">
-          <span>${Math.round(maxE)} m high</span>
-          <span>${Math.round(minE)} m low</span>
-        </div>
-      </div>
-    `;
-  }
-
   function renderPlaceSheet() {
     const f = state && state.inspectedFeature;
     if (!f) return '';
@@ -570,12 +944,14 @@
       const flatPart = Number(f.flatM || 0) >= 40
         ? ` · <span class="sn-flat-warn">flat ${escHtml(formatDist(f.flatM))}</span>`
         : '';
-      statsHtml = `<div class="sn-terrain-stats">${Math.round(Number(f.verticalM || 0))} m vert · ${escHtml(formatDist(f.lengthM))} · avg ${Number(f.avgGradeDeg || 0).toFixed(0)}° · max ${Number(f.maxGradeDeg || 0).toFixed(0)}°${flatPart}</div>`;
+      statsHtml = `<div class="sn-terrain-stats">${escHtml(formatVertFt(f.verticalM || 0))} vert · ${escHtml(formatDist(f.lengthM))} · avg ${Number(f.avgGradeDeg || 0).toFixed(0)}° · max ${Number(f.maxGradeDeg || 0).toFixed(0)}°${flatPart}</div>`;
     } else if (f.kind === 'lift' && Number.isFinite(Number(f.verticalM))) {
       const mins = Math.max(1, Math.round((Number(f.durationSec || 0)) / 60));
-      statsHtml = `<div class="sn-terrain-stats">${Math.round(Number(f.verticalM || 0))} m vert · ~${mins} min</div>`;
+      statsHtml = `<div class="sn-terrain-stats">${escHtml(formatVertFt(f.verticalM || 0))} vert · ~${mins} min</div>`;
     }
-    const sparkHtml = f.kind === 'trail' && f.profile ? renderTrailSparklineSvg(f.profile) : '';
+    const trailBuilt = f.kind === 'trail' && f.profile ? buildTrailProfile(f.profile, profileChartMode) : { html: '', model: null };
+    if (trailBuilt.model) activeProfileModels.trail = trailBuilt.model;
+    const sparkHtml = trailBuilt.html;
 
     return `
       <section class="sn-sheet ${placeDetent === 'half' ? 'is-half' : ''}" data-sheet="place" aria-label="${escHtml(f.title)}">
@@ -647,7 +1023,7 @@
       const flatPart = Number(ts.flatM || 0) >= 20
         ? ` · <span class="${flatClass}">flat ${escHtml(formatDist(ts.flatM))}</span>`
         : '';
-      return `<div class="sn-terrain-stats">↓${Math.round(Number(ts.verticalDropM || 0))} m · avg ${Number(ts.avgGradeDeg || 0).toFixed(0)}°${steepPart}${flatPart}</div>`;
+      return `<div class="sn-terrain-stats">↓${escHtml(formatVertFt(ts.verticalDropM || 0))} · avg ${Number(ts.avgGradeDeg || 0).toFixed(0)}°${steepPart}${flatPart}</div>`;
     })() : '';
 
     const visibleAlts = previewDetent === 'expanded'
@@ -675,9 +1051,11 @@
       </div>
     ` : '';
 
-    const routeProfileHtml = previewDetent === 'expanded' && Array.isArray(r.profileLegs) && r.profileLegs.length > 0
-      ? renderRouteProfileSvg(r.profileLegs)
-      : '';
+    const routeBuilt = previewDetent === 'expanded' && Array.isArray(r.profileLegs) && r.profileLegs.length > 0
+      ? buildRouteProfile(r.profileLegs, profileChartMode)
+      : { html: '', model: null };
+    if (routeBuilt.model) activeProfileModels.route = routeBuilt.model;
+    const routeProfileHtml = routeBuilt.html;
 
     return `
       <div class="sn-top-stack">
@@ -1205,6 +1583,94 @@
     handle.addEventListener('pointercancel', finish);
   }
 
+  function wireProfileScrub(rootEl) {
+    const plots = rootEl.querySelectorAll('.sn-profile-plot[data-profile-key]');
+    plots.forEach((plot) => {
+      const key = plot.getAttribute('data-profile-key');
+      const model = activeProfileModels[key];
+      const wrap = plot.closest('.sn-profile-wrap');
+      const readout = wrap ? wrap.querySelector('[data-profile-readout]') : null;
+      const cursor = plot.querySelector('.sn-profile-cursor');
+      const dot = plot.querySelector('.sn-profile-dot');
+      if (!model || !readout || !cursor || !dot) return;
+
+      let active = false;
+      let moved = false;
+      let downX = 0;
+      let downY = 0;
+      let suppressClick = false;
+
+      const updateAt = (clientX) => {
+        const rect = plot.getBoundingClientRect();
+        if (!rect.width) return;
+        const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const sample = lookupProfileSample(model, frac);
+        if (!sample) return;
+        cursor.style.display = 'block';
+        cursor.style.left = `${sample.xPct.toFixed(2)}%`;
+        dot.style.display = 'block';
+        dot.style.left = `${sample.xPct.toFixed(2)}%`;
+        dot.style.top = `${sample.yPct.toFixed(2)}%`;
+        dot.style.background = sample.color;
+
+        if (sample.kind === 'lift') {
+          readout.innerHTML = `<span class="sn-profile-swatch" style="background:var(--lift-red)"></span>${escHtml(sample.name)} · ${escHtml(formatEleFt(sample.startEleM))} → ${escHtml(formatEleFt(sample.endEleM))}`;
+        } else {
+          const degStr = `${sample.deg.toFixed(0)}° (${sample.gradePct}%)`;
+          const prefix = sample.name ? `${escHtml(sample.name)} · ` : '';
+          readout.innerHTML = `<span class="sn-profile-swatch" style="background:${sample.color}"></span>${prefix}${escHtml(formatEleFt(sample.eleM))} · ${degStr} · ${escHtml(formatDist(sample.distM))}`;
+        }
+      };
+
+      const clearScrub = () => {
+        cursor.style.display = 'none';
+        dot.style.display = 'none';
+        readout.innerHTML = model.defaultReadoutHtml;
+      };
+
+      plot.addEventListener('pointerdown', (ev) => {
+        active = true;
+        moved = false;
+        suppressClick = false;
+        downX = ev.clientX;
+        downY = ev.clientY;
+        updateAt(ev.clientX);
+      });
+
+      plot.addEventListener('pointermove', (ev) => {
+        if (active) {
+          if (Math.abs(ev.clientX - downX) > 6 || Math.abs(ev.clientY - downY) > 6) {
+            moved = true;
+          }
+          updateAt(ev.clientX);
+        } else if (ev.pointerType === 'mouse') {
+          updateAt(ev.clientX);
+        }
+      });
+
+      const endScrub = () => {
+        if (!active) return;
+        if (moved) suppressClick = true;
+        active = false;
+        moved = false;
+      };
+      plot.addEventListener('pointerup', endScrub);
+      plot.addEventListener('pointercancel', endScrub);
+      plot.addEventListener('pointerleave', (ev) => {
+        if (ev.pointerType === 'mouse' && !active) {
+          clearScrub();
+        }
+      });
+      plot.addEventListener('click', (ev) => {
+        if (suppressClick) {
+          suppressClick = false;
+          ev.stopPropagation();
+          ev.preventDefault();
+        }
+      }, true);
+    });
+  }
+
   function render(preserveSearchInput = false) {
     // Keep search input focus intact on background applyState updates
     if (preserveSearchInput && activeOverlay === 'search' && document.getElementById('sn-search-input')) {
@@ -1227,6 +1693,7 @@
       return;
     }
 
+    activeProfileModels = {};
     const mode = currentScreenMode();
     let html = '';
     if (mode === 'activeNav') html = renderActiveNav();
@@ -1250,6 +1717,7 @@
     if (placeSheet) wireSheetDrag(placeSheet, 'place');
     const dirSheet = uiRoot.querySelector('[data-sheet="directions"]');
     if (dirSheet) wireSheetDrag(dirSheet, 'directions');
+    wireProfileScrub(uiRoot);
 
     if (overlayOpenedSearch) {
       const inp = document.getElementById('sn-search-input');
@@ -1417,6 +1885,11 @@
       case 'pref-rider':
         haptic('tick');
         send({ type: 'updatePreferences', riderMode: btn.getAttribute('data-val') });
+        break;
+      case 'profile-mode':
+        haptic('tick');
+        profileChartMode = btn.getAttribute('data-mode') === 'grade' ? 'grade' : 'altitude';
+        render();
         break;
       case 'select-alt':
         haptic('tick');

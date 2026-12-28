@@ -13,7 +13,6 @@
   --accent: #6d4eb3;
   --accent-fg: #ffffff;
   --accent-tint: rgba(109, 78, 179, 0.11);
-  --profile-gentle: #e7e1f7;
   --lift-red: #dc2626;
   --park-orange: #f97316;
   --park-tint: rgba(249, 115, 22, 0.13);
@@ -52,7 +51,6 @@
   --accent: #a78bfa;
   --accent-fg: #1a1917;
   --accent-tint: rgba(167, 139, 250, 0.16);
-  --profile-gentle: #27213a;
   --lift-red: #f87171;
   --park-orange: #fb923c;
   --park-tint: rgba(251, 146, 60, 0.16);
@@ -1432,33 +1430,195 @@ input[type="search"]::-webkit-search-cancel-button {
 
 .sn-profile-wrap {
   margin-top: 10px;
-  padding: 6px 8px 4px;
+  padding: 8px 10px 8px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg-subtle);
 }
 
+.sn-profile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.sn-profile-readout {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sn-profile-swatch {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+}
+
+.sn-profile-mode {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  gap: 2px;
+}
+
+.sn-profile-tab {
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sn-profile-tab.is-active {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.sn-profile-body {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.sn-profile-yaxis {
+  flex: 0 0 auto;
+  min-width: 46px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  line-height: 1;
+  padding: 2px 0;
+}
+
+.sn-profile-plot {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .sn-profile-svg {
   display: block;
   width: 100%;
-  height: 48px;
+  height: 68px;
 }
 
 .sn-profile-svg.is-route {
-  height: 64px;
+  height: 88px;
+}
+
+.sn-profile-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--text-primary);
+  pointer-events: none;
+  display: none;
+}
+
+.sn-profile-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-surface);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  display: none;
 }
 
 .sn-profile-hit {
   cursor: pointer;
 }
 
-.sn-profile-labels {
+.sn-profile-xaxis {
   margin-top: 3px;
+  padding-left: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
+}
+
+.sn-radar-legend {
+  margin-top: 7px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.sn-radar-bar-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sn-radar-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    #3b82f6 0%,
+    #06b6d4 10%,
+    #22c55e 25%,
+    #eab308 42.5%,
+    #f97316 60%,
+    #ef4444 80%,
+    #d946ef 100%
+  );
+}
+
+.sn-radar-ticks {
+  margin-top: 2px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.sn-radar-lift-key {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding-top: 1px;
+}
+
+.sn-radar-lift-dash {
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed var(--lift-red);
 }
 
 .sn-alt-list {
