@@ -87,7 +87,10 @@
     },
     customStartNodeId: null,
     inspectedFeature: null,
+    previewTarget: null,
+    previewError: null,
     previewRoute: null,
+    arrivalInfo: null,
     previewAlternates: [],
     selectedAltIdx: 0,
     activeNav: null,
@@ -375,7 +378,7 @@
     return prioritized * pen;
   }
 
-  function findShortestMockEdges(startId, destNodeId, priorityOverride, edgePenalties, bannedLiftIds) {
+  function findShortestMockEdges(startId, destNodeId, priorityOverride, edgePenalties, bannedLiftIds, bannedEdgeIds, forcedTrailId) {
     const { closedLifts, closedTrails } = getClosedSets();
     const dist = new Map([[startId, 0]]);
     const prev = new Map();
@@ -390,9 +393,22 @@
       if (u === destNodeId) break;
       for (const e of outgoing.get(u) || []) {
         if (visited.has(e.to)) continue;
+        if (bannedEdgeIds && bannedEdgeIds.has(e.id)) continue;
         if (e.kind === 'lift' && e.liftId && bannedLiftIds && bannedLiftIds.has(e.liftId)) continue;
-        const w = edgeWeight(e, closedLifts, closedTrails, destNodeId, priorityOverride, edgePenalties);
-        if (!Number.isFinite(w)) continue;
+        const isForced = forcedTrailId != null && e.trailId === forcedTrailId;
+        let w;
+        if (isForced) {
+          const key = e.statusKey || e.trailId || '';
+          if (key && closedTrails.has(key)) continue;
+          w = Math.max(0.5, edgeDurationSec(e));
+        } else if (forcedTrailId != null) {
+          const rawW = edgeWeight(e, closedLifts, closedTrails, destNodeId, priorityOverride, edgePenalties);
+          if (!Number.isFinite(rawW)) continue;
+          w = Math.max(0.5, edgeDurationSec(e)) * 25.0;
+        } else {
+          w = edgeWeight(e, closedLifts, closedTrails, destNodeId, priorityOverride, edgePenalties);
+          if (!Number.isFinite(w)) continue;
+        }
         const nd = d + w;
         if (nd < (dist.get(e.to) ?? Infinity)) {
           dist.set(e.to, nd);
@@ -414,6 +430,48 @@
     return edgePath;
   }
 
+  function findMockViaEdges(startId, viaStop, destNodeId) {
+    const combined = [];
+    const trailId = viaStop.trailId || null;
+    const prevAllow = appState.prefs.allowVillageSide;
+    const trail = trailId ? trailsById.get(trailId) : null;
+    if (trail && trail.isVillageSide) appState.prefs.allowVillageSide = true;
+    try {
+      if (trailId) {
+        if (!trail) return null;
+        if (startId !== trail.topNodeId) {
+          const l1 = findShortestMockEdges(startId, trail.topNodeId, null, null, null, null, null);
+          if (!l1) return null;
+          combined.push(...l1);
+        }
+        if (trail.topNodeId !== trail.bottomNodeId) {
+          const tm = findShortestMockEdges(trail.topNodeId, trail.bottomNodeId, null, null, null, null, trailId);
+          if (!tm) return null;
+          combined.push(...tm);
+        }
+        if (trail.bottomNodeId !== destNodeId) {
+          const l2 = findShortestMockEdges(trail.bottomNodeId, destNodeId, null, null, null, null, null);
+          if (!l2) return null;
+          combined.push(...l2);
+        }
+      } else {
+        if (startId !== viaStop.nodeId) {
+          const l1 = findShortestMockEdges(startId, viaStop.nodeId, null, null, null, null, null);
+          if (!l1) return null;
+          combined.push(...l1);
+        }
+        if (viaStop.nodeId !== destNodeId) {
+          const l2 = findShortestMockEdges(viaStop.nodeId, destNodeId, null, null, null, null, null);
+          if (!l2) return null;
+          combined.push(...l2);
+        }
+      }
+      return combined;
+    } finally {
+      appState.prefs.allowVillageSide = prevAllow;
+    }
+  }
+
   function computeTerrainStatsMock(edgePath) {
     const riderMode = appState.prefs.riderMode === 'BOARD' ? 'BOARD' : 'SKI';
     let vertDrop = 0;
@@ -421,6 +479,7 @@
     let flatM = 0;
     let steepestDeg = 0;
     let steepestName = null;
+    let steepestEdgeId = null;
     const skiEdges = edgePath.filter((e) => e.kind === 'trail' || e.kind === 'bowl_connector');
     const cands = skiEdges.filter((e) => Number(e.lengthM || 0) >= 30);
     const useCands = cands.length > 0 ? cands : skiEdges;
@@ -435,6 +494,7 @@
       if (deg > steepestDeg) {
         steepestDeg = deg;
         steepestName = e.name || null;
+        steepestEdgeId = e.id || null;
       }
     }
     const avgDeg = skiDist > 1 ? Math.atan2(vertDrop, skiDist) * (180 / Math.PI) : 0;
@@ -445,6 +505,7 @@
       avgGradeDeg: Math.round(avgDeg * 10) / 10,
       steepestDeg: Math.round(steepestDeg * 10) / 10,
       steepestName,
+      steepestEdgeId,
       flatM: Math.round(flatM * 10) / 10,
       flatPct,
     };
@@ -462,42 +523,52 @@
       const first = skiEdges[0];
       const rawEles = [];
       const rawGrades = [];
+      const rawDists = [];
       let totalDist = 0;
       let totalDur = 0;
       for (const e of skiEdges) {
+        const edgeStartD = totalDist;
         totalDist += Number(e.lengthM || 0);
         totalDur += edgeDurationSec(e);
         if (Array.isArray(e.prof) && e.prof.length > 0 && e.profStepM != null && e.profStartEleM != null) {
           let curEle = Number(e.profStartEleM);
-          if (rawEles.length === 0) rawEles.push(curEle);
+          if (rawEles.length === 0) { rawEles.push(curEle); rawDists.push(0); }
           const stM = Math.max(1, Number(e.profStepM));
-          for (const dInt of e.prof) {
-            const deltaM = Number(dInt) / 10;
+          const profTotal = stM * e.prof.length;
+          const dScale = profTotal > 1e-3 ? Number(e.lengthM || 0) / profTotal : 1;
+          for (let pIdx = 0; pIdx < e.prof.length; pIdx++) {
+            const deltaM = Number(e.prof[pIdx]) / 10;
             curEle += deltaM;
             rawEles.push(curEle);
             rawGrades.push(Math.atan2(-deltaM, stM) * (180 / Math.PI));
+            rawDists.push(edgeStartD + (pIdx + 1) * stM * dScale);
           }
         } else {
           const fn = nodesById.get(e.from);
           const tn = nodesById.get(e.to);
           const sEle = fn ? Number(fn.eleM || 0) : (rawEles.length > 0 ? rawEles[rawEles.length - 1] : 0);
           const eEle = tn ? Number(tn.eleM || 0) : sEle + Number(e.eleDeltaM || 0);
-          if (rawEles.length === 0) rawEles.push(sEle);
+          if (rawEles.length === 0) { rawEles.push(sEle); rawDists.push(0); }
           rawEles.push(eEle);
           rawGrades.push(Number(e.lengthM || 0) > 1 ? Math.atan2(sEle - eEle, Number(e.lengthM)) * (180 / Math.PI) : 0);
+          rawDists.push(totalDist);
         }
       }
       const segCount = rawGrades.length;
       const stride = Math.max(1, Math.floor((segCount + 47) / 48));
       const elesOut = [Math.round(rawEles[0] * 10) / 10];
       const gradesOut = [];
+      const sampleDistOut = [0];
       for (let i = 0; i < segCount; i += stride) {
         const end = Math.min(segCount, i + stride);
         let sumG = 0;
         for (let k = i; k < end; k++) sumG += rawGrades[k];
         elesOut.push(Math.round(rawEles[end] * 10) / 10);
         gradesOut.push(Math.round((sumG / Math.max(1, end - i)) * 10) / 10);
+        sampleDistOut.push(Math.round(rawDists[end] * 10) / 10);
       }
+      const roundedDist = Math.round(totalDist * 10) / 10;
+      if (sampleDistOut.length > 0) sampleDistOut[sampleDistOut.length - 1] = roundedDist;
       const firstMapped = skiEdges.find((e) => edgeToStep.has(e.id)) || first;
       const displayEdge = skiEdges.find((e) => e.kind !== 'connector') || firstMapped;
       legs.push({
@@ -506,11 +577,12 @@
         stepIndex: edgeToStep.get(firstMapped.id) || 0,
         startEleM: elesOut[0],
         endEleM: elesOut[elesOut.length - 1],
-        distanceM: Math.round(totalDist * 10) / 10,
+        distanceM: roundedDist,
         durationSec: Math.round(totalDur * 10) / 10,
         stepM: Math.round((gradesOut.length ? totalDist / gradesOut.length : totalDist) * 10) / 10,
         elevationsM: elesOut,
         gradesDeg: gradesOut,
+        sampleDistM: sampleDistOut,
       });
       skiEdges = [];
     };
@@ -521,17 +593,19 @@
         const tn = nodesById.get(e.to);
         const sEle = Math.round(((fn ? Number(fn.eleM || 0) : 0)) * 10) / 10;
         const eEle = Math.round(((tn ? Number(tn.eleM || 0) : sEle + Number(e.eleDeltaM || 0))) * 10) / 10;
+        const roundedLiftDist = Math.round(Number(e.lengthM || 0) * 10) / 10;
         legs.push({
           kind: 'lift',
           name: e.name,
           stepIndex: edgeToStep.get(e.id) || 0,
           startEleM: sEle,
           endEleM: eEle,
-          distanceM: Math.round(Number(e.lengthM || 0) * 10) / 10,
+          distanceM: roundedLiftDist,
           durationSec: Math.round(edgeDurationSec(e) * 10) / 10,
-          stepM: Math.round(Number(e.lengthM || 0) * 10) / 10,
+          stepM: roundedLiftDist,
           elevationsM: [sEle, eEle],
           gradesDeg: [],
+          sampleDistM: [0, roundedLiftDist],
         });
       } else {
         skiEdges.push(e);
@@ -541,7 +615,7 @@
     return legs;
   }
 
-  function materializeMockRoute(edgePath, startId, destNodeId, destLabel) {
+  function materializeMockRoute(edgePath, startId, destNodeId, destLabel, viaStop = null) {
     const polyline = [];
     const polylineLatLon = [];
     let totalDistanceM = 0;
@@ -735,6 +809,7 @@
         : { level: 'NONE', message: '' },
       terrainStats,
       profileLegs,
+      viaStop: viaStop ? Object.assign({}, viaStop) : null,
       bounds: {
         south: south - padLat,
         west: west - padLon,
@@ -802,51 +877,90 @@
     return liftEdge ? liftEdge.name : 'Direct';
   }
 
-  function computePreviewAlternatesMock(destNodeId, destLabel, overrideStartId, preserveSelection = true) {
+  function computePreviewAlternatesMock(destNodeId, destLabel, overrideStartId, preserveSelection = true, viaStop = undefined) {
     if (!graph || !destNodeId) return false;
+    const prevTarget = appState.previewTarget;
+    const effVia = viaStop === undefined
+      ? (prevTarget && prevTarget.destNodeId === destNodeId ? (prevTarget.viaStop || null) : null)
+      : (viaStop || null);
+    const effLabel = destLabel || (prevTarget && prevTarget.destNodeId === destNodeId ? prevTarget.destLabel : getNodeLabel(destNodeId));
+    appState.previewTarget = { destNodeId, destLabel: effLabel, viaStop: effVia };
+
     const startId = overrideStartId || resolveStartNode();
-    if (!startId || !nodesById.has(startId) || !nodesById.has(destNodeId)) return false;
+    if (!startId || !nodesById.has(startId) || !nodesById.has(destNodeId)) {
+      appState.previewRoute = null;
+      appState.previewAlternates = [];
+      appState.previewError = `No open route to ${effLabel}.`;
+      return false;
+    }
     const prevId = preserveSelection && appState.previewRoute && appState.previewRoute.destinationNodeId === destNodeId ? appState.previewRoute.routeId : null;
-    const bestEdges = findShortestMockEdges(startId, destNodeId, null, null, null);
-    if (!bestEdges) return false;
+    if (effVia) {
+      const ep = findMockViaEdges(startId, effVia, destNodeId);
+      if (!ep) {
+        appState.previewRoute = null;
+        appState.previewAlternates = [];
+        appState.previewError = `No open route via ${effVia.label} to ${effLabel}.`;
+        return false;
+      }
+      appState.previewError = null;
+      const r = materializeMockRoute(ep, startId, destNodeId, effLabel, effVia);
+      appState.previewAlternates = [{ id: r.routeId, badges: [`Via ${effVia.label}`], via: effVia.label, route: r }];
+      appState.selectedAltIdx = 0;
+      appState.previewRoute = r;
+      return true;
+    }
+    const seedBestEdges = findShortestMockEdges(startId, destNodeId, null, null, null, null, null);
+    if (!seedBestEdges) {
+      appState.previewRoute = null;
+      appState.previewAlternates = [];
+      appState.previewError = `No open route from ${getNodeLabel(startId)} to ${effLabel} with current filters or closures.`;
+      return false;
+    }
+    appState.previewError = null;
     const makeCand = (ep) => {
-      const r = materializeMockRoute(ep, startId, destNodeId, destLabel);
+      const r = materializeMockRoute(ep, startId, destNodeId, effLabel);
       const maxR = r.maxDifficulty ? (DIFF_RANK[r.maxDifficulty] || 1) : 1;
       return { id: r.routeId, edgePath: ep, route: r, easyScore: maxR * 100 + r.terrainStats.steepestDeg * 2 + r.terrainStats.flatPct * 0.5 };
     };
-    const best = makeCand(bestEdges);
-    const candidates = [best];
-    const seen = new Set([best.id]);
+    const seedBest = makeCand(seedBestEdges);
+    const maxAllowed = seedBest.route.totalDurationSec * 1.4 + 120.0;
+    const candidates = [seedBest];
+    const seen = new Set([seedBest.id]);
     const pushCand = (ep) => {
-      if (!ep || ep.length === 0) return;
+      if (!ep || ep.length === 0) return null;
       const c = makeCand(ep);
       if (!seen.has(c.id)) { seen.add(c.id); candidates.push(c); }
+      return c;
     };
-    for (const prio of ['FASTEST', 'FEWEST_LIFTS', 'EASIEST']) {
-      if (prio === appState.prefs.priority) continue;
-      pushCand(findShortestMockEdges(startId, destNodeId, prio, null, null));
+    let best = seedBest;
+    const prio = appState.prefs.priority || 'FASTEST';
+    if (prio === 'EASIEST' && seedBest.route.terrainStats && seedBest.route.terrainStats.steepestEdgeId && seedBest.route.terrainStats.steepestDeg >= 30) {
+      const cruxCand = pushCand(findShortestMockEdges(startId, destNodeId, null, null, null, new Set([seedBest.route.terrainStats.steepestEdgeId]), null));
+      if (cruxCand && cruxCand.route.totalDurationSec <= maxAllowed && cruxCand.easyScore < best.easyScore - 1e-6) best = cruxCand;
     }
-    const liftIds = Array.from(new Set(bestEdges.filter((e) => e.kind === 'lift' && e.liftId).map((e) => e.liftId)));
-    for (const lid of liftIds) pushCand(findShortestMockEdges(startId, destNodeId, null, null, new Set([lid])));
+    for (const otherPrio of ['FASTEST', 'FEWEST_LIFTS', 'EASIEST']) {
+      if (otherPrio === prio) continue;
+      pushCand(findShortestMockEdges(startId, destNodeId, otherPrio, null, null, null, null));
+    }
+    const liftIds = Array.from(new Set(best.edgePath.filter((e) => e.kind === 'lift' && e.liftId).map((e) => e.liftId)));
+    for (const lid of liftIds) pushCand(findShortestMockEdges(startId, destNodeId, null, null, new Set([lid]), null, null));
     const penalties = new Map();
-    let lastE = bestEdges;
+    let lastE = best.edgePath;
     for (let it = 0; it < 3; it++) {
       for (const e of lastE) {
         if (e.kind === 'trail' || e.kind === 'bowl_connector' || e.kind === 'lift') {
           penalties.set(e.id, (penalties.get(e.id) || 1.0) * 1.6);
         }
       }
-      const next = findShortestMockEdges(startId, destNodeId, null, penalties, null);
+      const next = findShortestMockEdges(startId, destNodeId, null, penalties, null, null, null);
       if (next) { pushCand(next); lastE = next; }
     }
-    const maxAllowed = best.route.totalDurationSec * 1.4 + 120.0;
     const accepted = [best];
     for (const c of candidates) {
       if (accepted.length >= 3) break;
       if (c.id === best.id || c.route.totalDurationSec > maxAllowed) continue;
       if (accepted.every((a) => isDistinctMock(a.edgePath, c.edgePath))) accepted.push(c);
     }
-    const prio = appState.prefs.priority || 'FASTEST';
     const ordered = prio === 'EASIEST'
       ? accepted.slice().sort((a, b) => (
           a.easyScore !== b.easyScore
@@ -950,19 +1064,27 @@
     if (kind === 'lift' && liftsById.has(id)) {
       const l = liftsById.get(id);
       const base = nodesById.get(l.baseNodeId) || { lat: 0, lon: 0 };
-      const isOpen = !closedLifts.has(l.statusKey || l.id);
+      const key = l.statusKey || l.id;
+      const isOpen = !closedLifts.has(key);
+      const mockLiftReasons = { 'mokelumne-express': 'Wind hold (mock)', grizzly: 'Scheduled maintenance (mock)' };
+      const mockLiftStatuses = { 'mokelumne-express': 'on_hold', grizzly: 'closed' };
+      const hasManual = manualLiftOverrides.has(key);
+      const opStatus = hasManual ? (isOpen ? 'open' : 'closed') : (mockLiftStatuses[key] || (isOpen ? 'open' : 'closed'));
+      const reason = hasManual ? null : (mockLiftReasons[key] || null);
       return {
         kind: 'lift',
         id: l.id,
         title: l.name,
-        subtitle: `${LIFT_TYPE_LABEL[l.type] || 'Chairlift'} · ${isOpen ? 'Open' : 'Closed'}`,
+        subtitle: `${LIFT_TYPE_LABEL[l.type] || 'Chairlift'} · ${opStatus === 'on_hold' ? 'On Hold' : (isOpen ? 'Open' : 'Closed')}`,
         routeNodeId: l.baseNodeId,
         routeLabel: `${l.name} Base`,
         lat: base.lat,
         lon: base.lon,
-        statusKey: l.statusKey || l.id,
+        statusKey: key,
         isLift: true,
         isOpen,
+        operatingStatus: opStatus,
+        reason,
         isGroomed: false,
         difficulty: null,
         badgeLabel: l.zone || 'Lift',
@@ -975,7 +1097,13 @@
     if (kind === 'trail' && trailsById.has(id)) {
       const t = trailsById.get(id);
       const top = nodesById.get(t.topNodeId) || { lat: 0, lon: 0 };
-      const isOpen = !closedTrails.has(t.statusKey || t.id);
+      const key = t.statusKey || t.id;
+      const isOpen = !closedTrails.has(key);
+      const mockTrailReasons = { 'grizzly-ridge': 'Surface conditions (mock)' };
+      const mockTrailStatuses = { 'grizzly-ridge': 'closed' };
+      const hasManual = manualTrailOverrides.has(key);
+      const opStatus = hasManual ? (isOpen ? 'open' : 'closed') : (mockTrailStatuses[key] || (isOpen ? 'open' : 'closed'));
+      const reason = hasManual ? null : (mockTrailReasons[key] || null);
       const tags = [];
       if (t.isVillageSide) tags.push('Village Side');
       if (t.isBowl) tags.push('Bowl');
@@ -988,15 +1116,18 @@
         kind: 'trail',
         id: t.id,
         title: t.name,
-        subtitle: [DIFF_LABEL[t.difficulty] || t.difficulty, isOpen ? 'Open' : 'Closed', ...(groomedTrailKeys.has(t.statusKey || t.id) ? ['Groomed'] : []), ...tags].join(' · '),
+        subtitle: [DIFF_LABEL[t.difficulty] || t.difficulty, isOpen ? 'Open' : 'Closed', ...(groomedTrailKeys.has(key) ? ['Groomed'] : []), ...tags].join(' · '),
         routeNodeId: t.topNodeId,
+        bottomNodeId: t.bottomNodeId,
         routeLabel: `Top of ${t.name}`,
         lat: top.lat,
         lon: top.lon,
-        statusKey: t.statusKey || t.id,
+        statusKey: key,
         isLift: false,
         isOpen,
-        isGroomed: groomedTrailKeys.has(t.statusKey || t.id),
+        operatingStatus: opStatus,
+        reason,
+        isGroomed: groomedTrailKeys.has(key),
         difficulty: t.difficulty,
         badgeLabel: DIFF_LABEL[t.difficulty] || t.difficulty,
         exceedsDifficultyFilter: (DIFF_RANK[t.difficulty] || 0) > maxRank,
@@ -1092,6 +1223,9 @@
     if (!route) return;
     stopSim();
     appState.previewRoute = null;
+    appState.previewTarget = null;
+    appState.previewError = null;
+    appState.arrivalInfo = null;
     appState.inspectedFeature = null;
     const step0 = route.steps[0] || null;
     const step1 = route.steps[1] || null;
@@ -1099,6 +1233,7 @@
       motionState: step0 && step0.action === 'BOARD_LIFT' ? 'RIDING_LIFT' : 'SKIING',
       distanceToNextStepM: step0 ? step0.distanceM : 0,
       remainingDistanceM: route.totalDistanceM,
+      alongRouteM: 0,
       remainingDurationSec: route.totalDurationSec,
       arrivalLocal: formatHhMm(new Date(Date.now() + route.totalDurationSec * 1000)),
       closeTimeLocal: route.closeTimeLocal || '15:30',
@@ -1115,7 +1250,13 @@
         idx++;
         if (idx >= route.steps.length) {
           stopSim();
-          showToast(`Arrived at ${route.destinationLabel}`);
+          const destNode = nodesById.get(route.destinationNodeId);
+          appState.arrivalInfo = {
+            destinationNodeId: route.destinationNodeId,
+            destinationLabel: route.destinationLabel,
+            lat: destNode ? destNode.lat : 38.4926,
+            lon: destNode ? destNode.lon : -120.0442,
+          };
           appState.activeNav = null;
           pushState();
           return;
@@ -1141,6 +1282,7 @@
           motionState: cur.action === 'BOARD_LIFT' ? 'RIDING_LIFT' : cur.action === 'ARRIVE' ? 'ARRIVED' : 'SKIING',
           distanceToNextStepM: cur.distanceM || 0,
           remainingDistanceM: remDist,
+          alongRouteM: Math.max(0, route.totalDistanceM - remDist),
           remainingDurationSec: remDur,
           arrivalLocal: formatHhMm(new Date(Date.now() + remDur * 1000)),
           activeLiftId: cur.liftId || null,
@@ -1186,6 +1328,9 @@
         manualLiftKeys: Array.from(manualLiftOverrides.keys()),
         manualTrailKeys: Array.from(manualTrailOverrides.keys()),
         liftReasons: { 'mokelumne-express': 'Wind hold (mock)', grizzly: 'Scheduled maintenance (mock)' },
+        trailReasons: { 'grizzly-ridge': 'Surface conditions (mock)' },
+        liftStatuses: { 'mokelumne-express': 'on_hold', grizzly: 'closed' },
+        trailStatuses: { 'grizzly-ridge': 'closed' },
         workerUrl: appState.workerUrl,
         isRefreshing: appState.isRefreshing,
         statusMessage: `${openLifts}/${totalLifts} lifts open · ${appState.statusMessage}`,
@@ -1194,6 +1339,8 @@
       customStartNodeId: appState.customStartNodeId,
       customStartLabel: getNodeLabel(appState.customStartNodeId),
       inspectedFeature: appState.inspectedFeature,
+      previewTarget: appState.previewTarget,
+      previewError: appState.previewError,
       previewRoute: (() => {
         if (!appState.previewRoute) return null;
         const { _polylineLatLon, ...pub } = appState.previewRoute;
@@ -1223,6 +1370,7 @@
       selectedAltIdx: appState.selectedAltIdx || 0,
       altRouteGeoJson: buildAltGeoJsonAndBoundsMock(appState.previewAlternates, appState.selectedAltIdx).altRouteGeoJson,
       activeNav: appState.activeNav,
+      arrivalInfo: appState.arrivalInfo,
       recents: appState.recents.slice(),
       runs: appState.runs.slice(),
       issueFlags: appState.issueFlags.slice(),
@@ -1259,6 +1407,9 @@
         if (info) {
           appState.inspectedFeature = info;
           appState.previewRoute = null;
+          appState.previewTarget = null;
+          appState.previewError = null;
+          appState.arrivalInfo = null;
           pushState();
         }
         break;
@@ -1271,6 +1422,9 @@
             .slice(0, 8);
           appState.inspectedFeature = info;
           appState.previewRoute = null;
+          appState.previewTarget = null;
+          appState.previewError = null;
+          appState.arrivalInfo = null;
           pushState();
         }
         break;
@@ -1281,14 +1435,46 @@
         pushState();
         break;
       case 'previewRoute': {
-        if (computePreviewAlternatesMock(msg.destNodeId, msg.destLabel)) {
-          appState.inspectedFeature = null;
-        } else {
-          showToast('No open route matches current filters');
-        }
+        appState.inspectedFeature = null;
+        appState.arrivalInfo = null;
+        computePreviewAlternatesMock(msg.destNodeId, msg.destLabel, msg.overrideStartId || null, true, msg.viaStop || null);
         pushState();
         break;
       }
+      case 'skiFullRun': {
+        const t = trailsById.get(msg.trailId);
+        if (t) {
+          appState.inspectedFeature = null;
+          appState.arrivalInfo = null;
+          computePreviewAlternatesMock(t.bottomNodeId, `Bottom of ${t.name}`, null, false, { nodeId: t.topNodeId, label: t.name, trailId: t.id });
+          pushState();
+        }
+        break;
+      }
+      case 'setViaStop': {
+        const tgt = appState.previewTarget || (appState.previewRoute ? { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel } : null);
+        if (tgt && msg.viaStop && msg.viaStop.nodeId) {
+          computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, false, msg.viaStop);
+          pushState();
+        }
+        break;
+      }
+      case 'clearViaStop': {
+        const tgt = appState.previewTarget || (appState.previewRoute ? { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel } : null);
+        if (tgt) {
+          computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, false, null);
+          pushState();
+        }
+        break;
+      }
+      case 'dismissArrival':
+        appState.arrivalInfo = null;
+        pushState();
+        break;
+      case 'locate':
+        if (appState.gpsFix) appState.hasFreshInResortGps = true;
+        pushState();
+        break;
       case 'selectAlternate': {
         const idx = Number(msg.idx);
         if (Number.isInteger(idx) && idx >= 0 && idx < appState.previewAlternates.length) {
@@ -1315,6 +1501,7 @@
           }
           if (ok) {
             appState.inspectedFeature = null;
+            appState.arrivalInfo = null;
           } else {
             showToast('Already at Day Lodge or no open route');
           }
@@ -1324,13 +1511,16 @@
       }
       case 'setCustomStart':
         appState.customStartNodeId = msg.nodeId || null;
-        if (appState.previewRoute) {
-          computePreviewAlternatesMock(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel);
+        if (appState.previewRoute || appState.previewTarget) {
+          const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+          computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, true, tgt.viaStop || null);
         }
         pushState();
         break;
       case 'dismissPreview':
         appState.previewRoute = null;
+        appState.previewTarget = null;
+        appState.previewError = null;
         appState.previewAlternates = [];
         appState.selectedAltIdx = 0;
         pushState();
@@ -1450,14 +1640,10 @@
         if (appState.inspectedFeature) {
           appState.inspectedFeature = buildInspectedFeature(appState.inspectedFeature.kind, appState.inspectedFeature.id);
         }
-        if (appState.previewRoute) {
+        if (appState.previewRoute || appState.previewTarget) {
           const keepSel = appState.prefs.priority === prevPriority;
-          if (!computePreviewAlternatesMock(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel, null, keepSel)) {
-            appState.previewRoute = null;
-            appState.previewAlternates = [];
-            appState.selectedAltIdx = 0;
-            showToast('No open route matches current filters');
-          }
+          const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+          computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, keepSel, tgt.viaStop || null);
         }
         pushState();
         break;
@@ -1469,6 +1655,10 @@
           if (appState.inspectedFeature && appState.inspectedFeature.statusKey === msg.statusKey) {
             appState.inspectedFeature = buildInspectedFeature(appState.inspectedFeature.kind, appState.inspectedFeature.id);
           }
+          if (appState.previewRoute || appState.previewTarget) {
+            const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+            computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, true, tgt.viaStop || null);
+          }
           pushState();
         }
         break;
@@ -1479,12 +1669,20 @@
           if (appState.inspectedFeature && appState.inspectedFeature.statusKey === msg.statusKey) {
             appState.inspectedFeature = buildInspectedFeature(appState.inspectedFeature.kind, appState.inspectedFeature.id);
           }
+          if (appState.previewRoute || appState.previewTarget) {
+            const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+            computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, true, tgt.viaStop || null);
+          }
           pushState();
         }
         break;
       case 'clearManualOverrides':
         manualLiftOverrides.clear();
         manualTrailOverrides.clear();
+        if (appState.previewRoute || appState.previewTarget) {
+          const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+          computePreviewAlternatesMock(tgt.destNodeId, tgt.destLabel, null, true, tgt.viaStop || null);
+        }
         showToast('Cleared manual overrides');
         pushState();
         break;

@@ -60,14 +60,18 @@
   let map = null;
   let ready = false;
   let baseTrailsGeoJson = null;
+  let baseTrailSlopeGeoJson = null;
   let baseLiftsGeoJson = null;
   let currentClosedTrails = new Set();
   let currentClosedLifts = new Set();
+  let currentGroomedTrails = new Set();
   let currentAllowVillageSide = false;
+  let currentTrailColorMode = 'difficulty';
   let currentRouteGeoJson = emptyFc();
   let currentAltRouteGeoJson = emptyFc();
   let currentFlagsGeoJson = emptyFc();
   let currentSelectionGeoJson = emptyFc();
+  let currentScrubGeoJson = emptyFc();
   let currentGpsFix = null;
   let currentHeadingUp = false;
   let currentIsNavigating = false;
@@ -75,6 +79,7 @@
   let userPanPauseUntilMs = 0;
   let followResumeTimer = null;
   let isFollowPaused = false;
+  let pendingLocateUntilMs = 0;
   let currentPadding = { top: 88, bottom: 88, left: 0, right: 0 };
   let lastBearingPostMs = 0;
   let themeSeq = 0;
@@ -169,56 +174,103 @@
 
   async function ensureBaseDataLoaded() {
     const base = `${window.location.origin}/assets/packs/bear-valley/map`;
-    const [trailsRes, liftsRes] = await Promise.all([
+    const [trailsRes, slopeRes, liftsRes] = await Promise.all([
       baseTrailsGeoJson ? null : fetch(`${base}/trails.geojson`, { cache: 'no-cache' }),
+      baseTrailSlopeGeoJson ? null : fetch(`${base}/trail_slope.geojson`, { cache: 'no-cache' }),
       baseLiftsGeoJson ? null : fetch(`${base}/lifts.geojson`, { cache: 'no-cache' }),
     ]);
     if (trailsRes && trailsRes.ok) baseTrailsGeoJson = await trailsRes.json();
+    if (slopeRes && slopeRes.ok) baseTrailSlopeGeoJson = await slopeRes.json();
     if (liftsRes && liftsRes.ok) baseLiftsGeoJson = await liftsRes.json();
   }
 
-  function cloneWithClosed(baseFc, closedSet) {
+  function cloneWithClosed(baseFc, closedSet, groomedSet) {
     if (!baseFc) return null;
     return {
       type: 'FeatureCollection',
       features: baseFc.features.map((f) => {
         const props = f.properties || {};
         const key = props.statusKey || props.id || '';
+        const extra = { isClosed: closedSet.has(key) };
+        if (groomedSet) extra.isGroomedToday = groomedSet.has(key);
         return {
           type: 'Feature',
           geometry: f.geometry,
-          properties: Object.assign({}, props, { isClosed: closedSet.has(key) }),
+          properties: Object.assign({}, props, extra),
         };
       }),
     };
+  }
+
+  function applyTrailColorMode() {
+    if (!map || !map.getStyle()) return;
+    const mode = currentTrailColorMode === 'steepness' || currentTrailColorMode === 'groomed'
+      ? currentTrailColorMode
+      : 'difficulty';
+    const setVis = (id, visible) => {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+      }
+    };
+    const showDiff = mode !== 'steepness';
+    setVis('trails-main-casing', showDiff);
+    setVis('trails-main-line', showDiff);
+    setVis('trails-village-casing', showDiff);
+    setVis('trails-village-line', showDiff);
+    setVis('trails-slope-casing', mode === 'steepness');
+    setVis('trails-slope-line', mode === 'steepness');
+    setVis('trails-groomed-casing', mode === 'groomed');
+
+    if (mode === 'steepness') {
+      const slopeFilter = currentAllowVillageSide ? null : ['==', ['get', 'isVillageSide'], false];
+      if (map.getLayer('trails-slope-casing')) map.setFilter('trails-slope-casing', slopeFilter);
+      if (map.getLayer('trails-slope-line')) map.setFilter('trails-slope-line', slopeFilter);
+    }
+    if (map.getLayer('trails-groomed-casing')) {
+      map.setFilter(
+        'trails-groomed-casing',
+        currentAllowVillageSide
+          ? ['all', ['==', ['get', 'isGroomedToday'], true], ['==', ['get', 'isClosed'], false]]
+          : ['all', ['==', ['get', 'isGroomedToday'], true], ['==', ['get', 'isClosed'], false], ['==', ['get', 'isVillageSide'], false]],
+      );
+    }
+    if (map.getLayer('trails-main-line')) {
+      map.setPaintProperty('trails-main-line', 'line-opacity', mode === 'groomed'
+        ? ['case', ['boolean', ['get', 'isClosed'], false], 0.25, ['boolean', ['get', 'isGroomedToday'], false], 0.98, 0.30]
+        : ['case', ['boolean', ['get', 'isClosed'], false], 0.42, 0.98]);
+    }
+    if (map.getLayer('trails-main-casing')) {
+      map.setPaintProperty('trails-main-casing', 'line-opacity', mode === 'groomed'
+        ? ['case', ['boolean', ['get', 'isClosed'], false], 0.18, ['boolean', ['get', 'isGroomedToday'], false], 0.96, 0.22]
+        : ['case', ['boolean', ['get', 'isClosed'], false], 0.30, 0.94]);
+    }
+    if (map.getLayer('trails-village-line')) {
+      map.setPaintProperty('trails-village-line', 'line-opacity', mode === 'groomed'
+        ? ['case', ['boolean', ['get', 'isClosed'], false], 0.20, ['boolean', ['get', 'isGroomedToday'], false], currentAllowVillageSide ? 0.92 : 0.65, 0.22]
+        : ['case', ['boolean', ['get', 'isClosed'], false], 0.28, currentAllowVillageSide ? 0.90 : 0.48]);
+    }
+    if (map.getLayer('trails-village-casing')) {
+      map.setPaintProperty('trails-village-casing', 'line-opacity', mode === 'groomed'
+        ? ['case', ['boolean', ['get', 'isClosed'], false], 0.14, ['boolean', ['get', 'isGroomedToday'], false], currentAllowVillageSide ? 0.85 : 0.45, 0.15]
+        : ['case', ['boolean', ['get', 'isClosed'], false], 0.16, currentAllowVillageSide ? 0.85 : 0.34]);
+    }
   }
 
   function applyStatusToMap() {
     if (!map || !map.getStyle()) return;
     const trailsSrc = map.getSource('trails');
     if (trailsSrc && baseTrailsGeoJson) {
-      trailsSrc.setData(cloneWithClosed(baseTrailsGeoJson, currentClosedTrails));
+      trailsSrc.setData(cloneWithClosed(baseTrailsGeoJson, currentClosedTrails, currentGroomedTrails));
+    }
+    const slopeSrc = map.getSource('trail-slope');
+    if (slopeSrc && baseTrailSlopeGeoJson) {
+      slopeSrc.setData(cloneWithClosed(baseTrailSlopeGeoJson, currentClosedTrails, null));
     }
     const liftsSrc = map.getSource('lifts');
     if (liftsSrc && baseLiftsGeoJson) {
-      liftsSrc.setData(cloneWithClosed(baseLiftsGeoJson, currentClosedLifts));
+      liftsSrc.setData(cloneWithClosed(baseLiftsGeoJson, currentClosedLifts, null));
     }
-    if (map.getLayer('trails-village-line')) {
-      map.setPaintProperty('trails-village-line', 'line-opacity', [
-        'case',
-        ['boolean', ['get', 'isClosed'], false],
-        0.28,
-        currentAllowVillageSide ? 0.90 : 0.48,
-      ]);
-    }
-    if (map.getLayer('trails-village-casing')) {
-      map.setPaintProperty('trails-village-casing', 'line-opacity', [
-        'case',
-        ['boolean', ['get', 'isClosed'], false],
-        0.16,
-        currentAllowVillageSide ? 0.85 : 0.34,
-      ]);
-    }
+    applyTrailColorMode();
   }
 
   function buildGpsFc(fix) {
@@ -258,6 +310,8 @@
     if (routeSrc) routeSrc.setData(currentRouteGeoJson);
     const selSrc = map.getSource('selection-src');
     if (selSrc) selSrc.setData(currentSelectionGeoJson);
+    const scrubSrc = map.getSource('scrub-src');
+    if (scrubSrc) scrubSrc.setData(currentScrubGeoJson);
     const flagsSrc = map.getSource('flags-src');
     if (flagsSrc) flagsSrc.setData(currentFlagsGeoJson);
     const gpsSrc = map.getSource('gps-src');
@@ -302,6 +356,7 @@
       'lifts-line',
       'trails-main-line',
       'trails-village-line',
+      'trails-slope-line',
     ].filter((id) => Boolean(map.getLayer(id)));
     if (layers.length === 0) return;
 
@@ -492,11 +547,52 @@
         syncAltCasingForPitch();
       }
     },
-    setStatus(closedTrails, closedLifts, allowVillageSide) {
+    setStatus(closedTrails, closedLifts, allowVillageSide, groomedTrails) {
       currentClosedTrails = new Set(Array.isArray(closedTrails) ? closedTrails : []);
       currentClosedLifts = new Set(Array.isArray(closedLifts) ? closedLifts : []);
+      currentGroomedTrails = new Set(Array.isArray(groomedTrails) ? groomedTrails : []);
       currentAllowVillageSide = Boolean(allowVillageSide);
       applyStatusToMap();
+    },
+    setTrailColorMode(mode) {
+      const next = mode === 'steepness' || mode === 'groomed' ? mode : 'difficulty';
+      if (next === currentTrailColorMode) return;
+      currentTrailColorMode = next;
+      applyTrailColorMode();
+    },
+    setScrubMarker(lng, lat, color) {
+      if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+      currentScrubGeoJson = {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: { color: color || (currentTheme === 'dark' ? '#22D3EE' : '#0891B2') },
+          geometry: { type: 'Point', coordinates: [lng, lat] },
+        }],
+      };
+      if (map) {
+        const src = map.getSource('scrub-src');
+        if (src) src.setData(currentScrubGeoJson);
+      }
+    },
+    clearScrubMarker() {
+      if (currentScrubGeoJson.features.length === 0) return;
+      currentScrubGeoJson = emptyFc();
+      if (map) {
+        const src = map.getSource('scrub-src');
+        if (src) src.setData(currentScrubGeoJson);
+      }
+    },
+    getTrailCoords(trailId) {
+      if (!baseTrailsGeoJson || !trailId) return null;
+      let best = null;
+      for (const f of baseTrailsGeoJson.features || []) {
+        if (f.properties && f.properties.id === trailId && f.geometry && f.geometry.type === 'LineString') {
+          const coords = f.geometry.coordinates;
+          if (Array.isArray(coords) && (!best || coords.length > best.length)) best = coords;
+        }
+      }
+      return best;
     },
     setRoute(routeGeoJson) {
       currentRouteGeoJson = routeGeoJson && routeGeoJson.features ? routeGeoJson : emptyFc();
@@ -606,6 +702,21 @@
       if (!map) return;
       const src = map.getSource('gps-src');
       if (src) src.setData(buildGpsFc(currentGpsFix));
+      if (currentGpsFix && Date.now() < pendingLocateUntilMs) {
+        const inBounds = currentGpsFix.lon >= CENTER_BOUNDS.west - 0.015 &&
+          currentGpsFix.lon <= CENTER_BOUNDS.east + 0.015 &&
+          currentGpsFix.lat >= CENTER_BOUNDS.south - 0.015 &&
+          currentGpsFix.lat <= CENTER_BOUNDS.north + 0.015;
+        if (inBounds) {
+          pendingLocateUntilMs = 0;
+          map.easeTo({
+            center: [currentGpsFix.lon, currentGpsFix.lat],
+            zoom: Math.max(map.getZoom(), 15.6),
+            duration: snapshotMode ? 0 : 450,
+          });
+          return;
+        }
+      }
       if (currentGpsFix && Date.now() >= userPanPauseUntilMs && (currentIsNavigating || currentHeadingUp)) {
         const opts = {
           center: [currentGpsFix.lon, currentGpsFix.lat],
@@ -688,12 +799,20 @@
       userPanPauseUntilMs = 0;
       clearFollowTimer();
       setFollowPaused(false, true);
-      if (currentGpsFix) {
+      const inBounds = currentGpsFix &&
+        currentGpsFix.lon >= CENTER_BOUNDS.west - 0.015 &&
+        currentGpsFix.lon <= CENTER_BOUNDS.east + 0.015 &&
+        currentGpsFix.lat >= CENTER_BOUNDS.south - 0.015 &&
+        currentGpsFix.lat <= CENTER_BOUNDS.north + 0.015;
+      if (inBounds) {
+        pendingLocateUntilMs = 0;
         map.easeTo({
           center: [currentGpsFix.lon, currentGpsFix.lat],
           zoom: Math.max(map.getZoom(), 15.6),
           duration: snapshotMode ? 0 : 450,
         });
+      } else if (!currentGpsFix) {
+        pendingLocateUntilMs = Date.now() + 6000;
       } else {
         window.SkiNavMap.resetOverview();
       }
@@ -728,6 +847,8 @@
         pitch: map.getPitch(),
         bearing: map.getBearing(),
         padding: map.getPadding(),
+        gpsColor: map.getLayer('gps-layer') ? map.getPaintProperty('gps-layer', 'circle-color') : null,
+        trailColorMode: currentTrailColorMode,
         parkLayers: map.queryRenderedFeatures({ layers: ['parks-labels-layer'] }).map((f) => f.properties.shortName),
       };
     },

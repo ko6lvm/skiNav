@@ -77,6 +77,7 @@ object StatusMerger {
         val lifts = LinkedHashMap<String, OperatingStatus>()
         val liftReasons = LinkedHashMap<String, String>()
         val trails = LinkedHashMap<String, OperatingStatus>()
+        val trailReasons = LinkedHashMap<String, String>()
         val groomed = LinkedHashSet<String>()
         val closedLifts = LinkedHashSet<String>()
         val closedTrails = LinkedHashSet<String>()
@@ -89,6 +90,7 @@ object StatusMerger {
             }
             for ((k, v) in remote.trails) {
                 trails[k] = v.status
+                if (v.reason != null) trailReasons[k] = v.reason
                 if (v.groomed) groomed.add(k)
                 if (v.status.blocksRouting) closedTrails.add(k)
             }
@@ -99,6 +101,7 @@ object StatusMerger {
             val ovDate = Instant.ofEpochMilli(ov.setAtEpochMs).atZone(zone).toLocalDate()
             if (!ovDate.isBefore(today)) {
                 activeManualLifts.add(k)
+                liftReasons.remove(k)
                 if (ov.isOpen) {
                     lifts[k] = OperatingStatus.OPEN
                     closedLifts.remove(k)
@@ -114,6 +117,7 @@ object StatusMerger {
             val ovDate = Instant.ofEpochMilli(ov.setAtEpochMs).atZone(zone).toLocalDate()
             if (!ovDate.isBefore(today)) {
                 activeManualTrails.add(k)
+                trailReasons.remove(k)
                 if (ov.isOpen) {
                     trails[k] = OperatingStatus.OPEN
                     closedTrails.remove(k)
@@ -131,6 +135,7 @@ object StatusMerger {
             trails = trails,
             groomedTrails = groomed,
             liftReasons = liftReasons,
+            trailReasons = trailReasons,
             closedLiftKeys = closedLifts,
             closedTrailKeys = closedTrails,
             activeManualLiftOverrides = activeManualLifts,

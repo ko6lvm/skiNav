@@ -54,6 +54,7 @@ data class MergedStatus(
     val trails: Map<String, OperatingStatus>,
     val groomedTrails: Set<String>,
     val liftReasons: Map<String, String>,
+    val trailReasons: Map<String, String> = emptyMap(),
     val closedLiftKeys: Set<String>,
     val closedTrailKeys: Set<String>,
     val activeManualLiftOverrides: Set<String>,

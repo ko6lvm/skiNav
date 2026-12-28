@@ -276,4 +276,42 @@ class BearValleyPackIntegrationTest {
         assertTrue(summitAlts.first().route.profileLegs.isNotEmpty())
         assertTrue(graph.trails.values.all { it.profile?.dm?.isNotEmpty() == true })
     }
+
+    @Test
+    fun homeRunViaBridgesGapUsesImperialSubtitlesAndMonotonicSampleDistM() {
+        val homeRun = graph.trails.getValue("home-run")
+        val via = RouteViaStop(nodeId = homeRun.topNodeId, label = homeRun.name, trailId = homeRun.id)
+        val route = SkiRouter.findRouteWithVia(
+            graph = graph,
+            startNodeId = graph.manifest.primaryLodgePoiId,
+            viaStop = via,
+            destinationNodeId = homeRun.bottomNodeId,
+            prefs = RoutePreferences(allowVillageSide = false),
+            status = openStatus,
+            nowEpochMs = wed11am,
+        )
+        assertNotNull(route, "Expected findRouteWithVia to bridge Home Run gap even when allowVillageSide=false")
+        assertEquals(via, route.viaStop)
+        assertTrue(route.usesVillageSide)
+        assertTrue(route.edgeIds.any { graph.edgesById[it]?.trailId == "home-run" })
+
+        for (step in route.steps) {
+            assertFalse(step.subtitle.contains(" km"), "Unexpected km in subtitle: ${step.subtitle}")
+            assertFalse(Regex("""\d+\s*m\b""").containsMatchIn(step.subtitle), "Unexpected meters in subtitle: ${step.subtitle}")
+        }
+
+        for (leg in route.profileLegs) {
+            assertEquals(leg.elevationsM.size, leg.sampleDistM.size, "sampleDistM size mismatch on ${leg.name}")
+            if (leg.sampleDistM.isNotEmpty()) {
+                assertEquals(0.0, leg.sampleDistM.first(), 1e-6)
+                for (i in 1 until leg.sampleDistM.size) {
+                    assertTrue(leg.sampleDistM[i] >= leg.sampleDistM[i - 1], "Non-monotonic sampleDistM on ${leg.name}")
+                }
+                assertTrue(
+                    kotlin.math.abs(leg.sampleDistM.last() - leg.distanceM) <= 0.2,
+                    "sampleDistM end ${leg.sampleDistM.last()} != distanceM ${leg.distanceM} on ${leg.name}",
+                )
+            }
+        }
+    }
 }

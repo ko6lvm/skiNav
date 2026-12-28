@@ -1,9 +1,17 @@
 package org.ko6lvm.skinav.state
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +68,9 @@ data class InspectedFeature(
     val statusKey: String? = null,
     val isLift: Boolean = false,
     val isOpen: Boolean = true,
+    val operatingStatus: String = "open",
+    val reason: String? = null,
+    val bottomNodeId: String? = null,
     val isGroomed: Boolean = false,
     val difficulty: Difficulty? = null,
     val badgeLabel: String? = null,
@@ -77,6 +88,20 @@ data class InspectedFeature(
     val profile: ElevationProfile? = null,
 )
 
+data class PreviewTarget(
+    val destNodeId: String,
+    val destLabel: String,
+    val viaStop: RouteViaStop? = null,
+    val overrideStartId: String? = null,
+)
+
+data class ArrivalInfo(
+    val destinationNodeId: String,
+    val destinationLabel: String,
+    val lat: Double,
+    val lon: Double,
+)
+
 data class SkiNavUiState(
     val pack: LoadedResortPack,
     val prefs: RoutePreferences,
@@ -90,10 +115,13 @@ data class SkiNavUiState(
     val mapThemeMode: MapThemeMode = MapThemeMode.AUTO,
     val inspectedFeature: InspectedFeature? = null,
     val customStartNodeId: String? = null,
+    val previewTarget: PreviewTarget? = null,
+    val previewError: String? = null,
     val previewRoute: SkiRoute? = null,
     val previewAlternates: List<RouteAlternativeSummary> = emptyList(),
     val selectedAltIdx: Int = 0,
     val activeNav: NavUpdate? = null,
+    val arrivalInfo: ArrivalInfo? = null,
     val lastGpsFix: GpsFix? = null,
     val recentDestinations: List<Pair<String, String>> = emptyList(),
     val runs: List<NavigatedRunRecord> = emptyList(),
@@ -126,6 +154,24 @@ class AppController(private val appContext: Context) {
     private val store = LocalStore(appContext)
     private val statusApi = StatusApiClient()
     private val voice = VoiceAnnouncer(appContext)
+    private val fusedClient: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(appContext)
+    private var foregroundLocActive: Boolean = false
+    private val foregroundLocCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            val loc = result.lastLocation ?: return
+            if (isSimulating || _state.value.activeNav != null) return
+            val fix = GpsFix(
+                lat = loc.latitude,
+                lon = loc.longitude,
+                eleM = if (loc.hasAltitude()) loc.altitude else 2350.0,
+                speedMps = if (loc.hasSpeed()) loc.speed.toDouble() else 0.0,
+                bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else 0.0,
+                accuracyM = if (loc.hasAccuracy()) loc.accuracy else 15f,
+                timestampMs = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            )
+            _state.update { it.copy(lastGpsFix = fix) }
+        }
+    }
 
     val pack: LoadedResortPack = AssetPackLoader.loadPack(appContext, "bear-valley")
     private val graph = pack.graph
@@ -178,8 +224,10 @@ class AppController(private val appContext: Context) {
             }
             s.copy(prefs = next, inspectedFeature = updatedInspect)
         }
-        _state.value.previewRoute?.let { prev ->
-            previewRouteTo(prev.destinationNodeId, prev.destinationLabel, preserveSelection = (next.priority == prevPrefs.priority))
+        _state.value.previewTarget?.let { tgt ->
+            previewRouteTo(tgt.destNodeId, tgt.destLabel, preserveSelection = (next.priority == prevPrefs.priority), viaStop = tgt.viaStop, overrideStartId = tgt.overrideStartId)
+        } ?: _state.value.previewRoute?.let { prev ->
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel, preserveSelection = (next.priority == prevPrefs.priority), viaStop = prev.viaStop)
         }
     }
 
@@ -221,9 +269,74 @@ class AppController(private val appContext: Context) {
 
     fun setCustomStart(nodeId: String?) {
         _state.update { it.copy(customStartNodeId = nodeId) }
-        _state.value.previewRoute?.let { prev ->
-            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+        _state.value.previewTarget?.let { tgt ->
+            previewRouteTo(tgt.destNodeId, tgt.destLabel, preserveSelection = true, viaStop = tgt.viaStop, overrideStartId = null)
+        } ?: _state.value.previewRoute?.let { prev ->
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel, preserveSelection = true, viaStop = prev.viaStop, overrideStartId = null)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startForegroundLocation() {
+        if (!hasLocationPermission() || foregroundLocActive) return
+        foregroundLocActive = true
+        runCatching {
+            fusedClient.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null && !isSimulating && _state.value.activeNav == null) {
+                    val fix = GpsFix(
+                        lat = loc.latitude,
+                        lon = loc.longitude,
+                        eleM = if (loc.hasAltitude()) loc.altitude else 2350.0,
+                        speedMps = if (loc.hasSpeed()) loc.speed.toDouble() else 0.0,
+                        bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else 0.0,
+                        accuracyM = if (loc.hasAccuracy()) loc.accuracy else 15f,
+                        timestampMs = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    )
+                    _state.update { it.copy(lastGpsFix = fix) }
+                }
+            }
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_500L)
+                .setMinUpdateIntervalMillis(1_200L)
+                .build()
+            fusedClient.requestLocationUpdates(req, foregroundLocCallback, Looper.getMainLooper())
+        }.onFailure {
+            foregroundLocActive = false
+        }
+    }
+
+    fun stopForegroundLocation() {
+        if (!foregroundLocActive) return
+        foregroundLocActive = false
+        runCatching { fusedClient.removeLocationUpdates(foregroundLocCallback) }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun requestSingleLocationFix(): Boolean {
+        if (!hasLocationPermission()) return false
+        startForegroundLocation()
+        runCatching {
+            fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener { loc ->
+                    if (loc == null || isSimulating) return@addOnSuccessListener
+                    val fix = GpsFix(
+                        lat = loc.latitude,
+                        lon = loc.longitude,
+                        eleM = if (loc.hasAltitude()) loc.altitude else 2350.0,
+                        speedMps = if (loc.hasSpeed()) loc.speed.toDouble() else 0.0,
+                        bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else 0.0,
+                        accuracyM = if (loc.hasAccuracy()) loc.accuracy else 15f,
+                        timestampMs = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    )
+                    val inResort = graph.manifest.bbox.contains(fix.lat, fix.lon, padDeg = 0.015)
+                    _state.update {
+                        it.copy(
+                            lastGpsFix = fix,
+                            snackbarMessage = if (inResort) it.snackbarMessage else "GPS active — outside Bear Valley",
+                        )
+                    }
+                }
+        }
+        return true
     }
 
     fun toggleVoice() {
@@ -296,12 +409,21 @@ class AppController(private val appContext: Context) {
         }
         "lift" -> graph.lifts[id]?.let { lift ->
             val open = st.isLiftOpen(lift.statusKey)
+            val opStatus = st.lifts[lift.statusKey] ?: if (open) OperatingStatus.OPEN else OperatingStatus.CLOSED
+            val statusText = when (opStatus) {
+                OperatingStatus.ON_HOLD -> "On Hold"
+                OperatingStatus.DELAYED -> "Delayed"
+                OperatingStatus.SCHEDULED -> "Scheduled"
+                OperatingStatus.CLOSED -> "Closed"
+                OperatingStatus.OPEN -> "Open"
+                OperatingStatus.UNKNOWN -> if (open) "Open" else "Closed"
+            }
             val baseNode = graph.nodes[lift.baseNodeId]
             InspectedFeature(
                 kind = "lift",
                 id = lift.id,
                 title = lift.name,
-                subtitle = "${lift.type.label} · ${if (open) "Open" else "Closed"}",
+                subtitle = "${lift.type.label} · $statusText",
                 routeNodeId = lift.baseNodeId,
                 routeLabel = "${lift.name} Base",
                 lat = baseNode?.lat ?: 0.0,
@@ -309,6 +431,8 @@ class AppController(private val appContext: Context) {
                 statusKey = lift.statusKey,
                 isLift = true,
                 isOpen = open,
+                operatingStatus = opStatus.wire,
+                reason = st.liftReasons[lift.statusKey],
                 badgeLabel = "Lift",
                 verticalM = lift.verticalM,
                 lengthM = lift.lengthM,
@@ -317,11 +441,20 @@ class AppController(private val appContext: Context) {
         }
         else -> graph.trails[id]?.let { trail ->
             val open = st.isTrailOpen(trail.statusKey)
+            val opStatus = st.trails[trail.statusKey] ?: if (open) OperatingStatus.OPEN else OperatingStatus.CLOSED
+            val statusText = when (opStatus) {
+                OperatingStatus.ON_HOLD -> "On Hold"
+                OperatingStatus.DELAYED -> "Delayed"
+                OperatingStatus.SCHEDULED -> "Scheduled"
+                OperatingStatus.CLOSED -> "Closed"
+                OperatingStatus.OPEN -> "Open"
+                OperatingStatus.UNKNOWN -> if (open) "Open" else "Closed"
+            }
             val groomed = trail.statusKey in st.groomedTrails
             val topNode = graph.nodes[trail.topNodeId]
             val meta = buildList {
                 add(trail.difficulty.label)
-                add(if (open) "Open" else "Closed")
+                add(statusText)
                 if (groomed) add("Groomed")
                 if (trail.isVillageSide) add("Village Side")
                 if (trail.isBowl) add("Bowl")
@@ -342,6 +475,9 @@ class AppController(private val appContext: Context) {
                 statusKey = trail.statusKey,
                 isLift = false,
                 isOpen = open,
+                operatingStatus = opStatus.wire,
+                reason = st.trailReasons[trail.statusKey],
+                bottomNodeId = trail.bottomNodeId,
                 isGroomed = groomed,
                 difficulty = trail.difficulty,
                 exceedsDifficultyFilter = trail.difficulty.rank > prefs.maxDifficulty.rank,
@@ -362,7 +498,7 @@ class AppController(private val appContext: Context) {
     fun inspectFeature(kind: String, id: String) {
         val current = _state.value
         val inspected = buildInspectedFeature(kind, id, current.status, current.prefs)
-        _state.update { it.copy(inspectedFeature = inspected) }
+        _state.update { it.copy(inspectedFeature = inspected, arrivalInfo = null) }
     }
 
     fun selectCatalogItem(kind: String, id: String) {
@@ -371,7 +507,7 @@ class AppController(private val appContext: Context) {
         val nextRecents = (listOf(kind to id) + current.recentDestinations.filterNot { it.first == kind && it.second == id })
             .take(MAX_RECENTS)
         store.saveRecentDestinations(nextRecents)
-        _state.update { it.copy(recentDestinations = nextRecents, inspectedFeature = inspected) }
+        _state.update { it.copy(recentDestinations = nextRecents, inspectedFeature = inspected, arrivalInfo = null) }
     }
 
     fun dismissInspect() {
@@ -398,26 +534,59 @@ class AppController(private val appContext: Context) {
 
     fun previewBackToLodge() {
         val lodge = graph.manifest.primaryLodgePoiId
-        previewRouteTo(lodge, graph.pois[lodge]?.name ?: "Day Lodge")
+        previewRouteTo(lodge, graph.pois[lodge]?.name ?: "Day Lodge", preserveSelection = false, viaStop = null)
+    }
+
+    fun skiFullRun(trailId: String) {
+        val trail = graph.trails[trailId] ?: return
+        val via = RouteViaStop(nodeId = trail.topNodeId, label = trail.name, trailId = trail.id)
+        previewRouteTo(trail.bottomNodeId, "Bottom of ${trail.name}", preserveSelection = false, viaStop = via)
+    }
+
+    fun setViaStop(viaStop: RouteViaStop) {
+        val tgt = _state.value.previewTarget ?: _state.value.previewRoute?.let {
+            PreviewTarget(it.destinationNodeId, it.destinationLabel, it.viaStop)
+        } ?: return
+        previewRouteTo(tgt.destNodeId, tgt.destLabel, preserveSelection = false, viaStop = viaStop, overrideStartId = tgt.overrideStartId)
+    }
+
+    fun clearViaStop() {
+        val tgt = _state.value.previewTarget ?: _state.value.previewRoute?.let {
+            PreviewTarget(it.destinationNodeId, it.destinationLabel, it.viaStop)
+        } ?: return
+        previewRouteTo(tgt.destNodeId, tgt.destLabel, preserveSelection = false, viaStop = null, overrideStartId = tgt.overrideStartId)
+    }
+
+    fun dismissArrival() {
+        _state.update { it.copy(arrivalInfo = null) }
     }
 
     fun previewRouteTo(
         destinationNodeId: String,
         destLabel: String? = null,
         preserveSelection: Boolean = true,
+        viaStop: RouteViaStop? = null,
+        overrideStartId: String? = null,
     ) {
         val st = _state.value
         val prevRoute = st.previewRoute
+        val effLabel = destLabel ?: graph.nodeLabel(destinationNodeId)
         val prevSelectedId = if (preserveSelection && prevRoute != null && prevRoute.destinationNodeId == destinationNodeId) {
             prevRoute.routeId.takeIf { it.isNotEmpty() }
         } else {
             null
         }
-        val startId = st.customStartNodeId ?: SkiRouter.resolveDefaultStart(
+        val startId = overrideStartId ?: st.customStartNodeId ?: SkiRouter.resolveDefaultStart(
             graph = graph,
             gpsPoint = st.lastGpsFix?.point,
             activeLiftId = st.activeNav?.activeLiftId,
         )
+        val startLabel = when {
+            overrideStartId != null -> graph.nodeLabel(overrideStartId)
+            st.customStartNodeId != null -> graph.nodeLabel(st.customStartNodeId)
+            hasFreshInResortGps() -> "Current location"
+            else -> "Auto (Day Lodge)"
+        }
         val merged = mergeNow()
         val alts = SkiRouter.findAlternatives(
             graph = graph,
@@ -427,7 +596,8 @@ class AppController(private val appContext: Context) {
             status = merged,
             nowEpochMs = System.currentTimeMillis(),
             maxRoutes = 3,
-            destinationLabelOverride = destLabel,
+            destinationLabelOverride = effLabel,
+            viaStop = viaStop,
         )
         val idx = if (prevSelectedId != null) {
             alts.indexOfFirst { it.id == prevSelectedId }.takeIf { it >= 0 } ?: 0
@@ -435,14 +605,25 @@ class AppController(private val appContext: Context) {
             0
         }
         val selected = alts.getOrNull(idx)?.route
+        val errMsg = if (selected == null) {
+            if (startId == destinationNodeId && viaStop == null) {
+                "Start and destination are the same ($effLabel). Change start to plan a route."
+            } else {
+                "No open route from $startLabel to $effLabel with current filters or closures."
+            }
+        } else {
+            null
+        }
         _state.update {
             it.copy(
                 status = merged,
                 inspectedFeature = null,
+                arrivalInfo = null,
+                previewTarget = PreviewTarget(destinationNodeId, effLabel, viaStop, overrideStartId),
+                previewError = errMsg,
                 previewRoute = selected,
                 previewAlternates = alts,
                 selectedAltIdx = idx,
-                snackbarMessage = if (selected == null) "No open route matches current filters" else null,
             )
         }
     }
@@ -460,14 +641,27 @@ class AppController(private val appContext: Context) {
     }
 
     fun dismissPreview() {
-        _state.update { it.copy(previewRoute = null, previewAlternates = emptyList(), selectedAltIdx = 0) }
+        _state.update {
+            it.copy(
+                previewRoute = null,
+                previewTarget = null,
+                previewError = null,
+                previewAlternates = emptyList(),
+                selectedAltIdx = 0,
+            )
+        }
     }
 
     fun hasLocationPermission(): Boolean =
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    fun startNavigationTo(destNodeId: String, destLabel: String, simulate: Boolean = false): Boolean {
+    fun startNavigationTo(
+        destNodeId: String,
+        destLabel: String,
+        simulate: Boolean = false,
+        viaStop: RouteViaStop? = null,
+    ): Boolean {
         val st = _state.value
         val startId = st.customStartNodeId ?: SkiRouter.resolveDefaultStart(
             graph = graph,
@@ -483,9 +677,10 @@ class AppController(private val appContext: Context) {
             status = merged,
             nowEpochMs = System.currentTimeMillis(),
             destinationLabelOverride = destLabel,
+            viaStop = viaStop,
         )
         if (route == null) {
-            _state.update { it.copy(status = merged, snackbarMessage = "No open route matches current filters") }
+            previewRouteTo(destNodeId, destLabel, preserveSelection = false, viaStop = viaStop)
             return false
         }
         _state.update { it.copy(status = merged) }
@@ -519,8 +714,11 @@ class AppController(private val appContext: Context) {
         _state.update {
             it.copy(
                 previewRoute = null,
+                previewTarget = null,
+                previewError = null,
                 previewAlternates = emptyList(),
                 selectedAltIdx = 0,
+                arrivalInfo = null,
                 inspectedFeature = null,
                 activeNav = initialUpdate,
             )
@@ -568,6 +766,7 @@ class AppController(private val appContext: Context) {
         val fix = _state.value.lastGpsFix ?: return
         val nearest = graph.nearestNode(fix.lat, fix.lon, 500.0)?.first ?: return
         val merged = mergeNow()
+        val keepVia = nav.route.viaStop?.takeIf { !engine.isViaPassed() }
         val next = SkiRouter.findRoute(
             graph = graph,
             startNodeId = nearest.id,
@@ -577,6 +776,7 @@ class AppController(private val appContext: Context) {
             nowEpochMs = System.currentTimeMillis(),
             startLabelOverride = "Current location",
             destinationLabelOverride = nav.route.destinationLabel,
+            viaStop = keepVia,
         )
         if (next != null) {
             engine.start(next, System.currentTimeMillis())
@@ -718,18 +918,14 @@ class AppController(private val appContext: Context) {
         manualLifts[statusKey] = ManualOverride(isOpen = isOpen, setAtEpochMs = System.currentTimeMillis())
         store.saveManualOverrides("lifts", manualLifts)
         _state.update { it.copy(status = mergeNow()) }
-        _state.value.previewRoute?.let { prev ->
-            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
-        }
+        refreshActivePreview()
     }
 
     fun toggleTrailManual(statusKey: String, isOpen: Boolean) {
         manualTrails[statusKey] = ManualOverride(isOpen = isOpen, setAtEpochMs = System.currentTimeMillis())
         store.saveManualOverrides("trails", manualTrails)
         _state.update { it.copy(status = mergeNow()) }
-        _state.value.previewRoute?.let { prev ->
-            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
-        }
+        refreshActivePreview()
     }
 
     fun clearManualOverrides() {
@@ -738,8 +934,14 @@ class AppController(private val appContext: Context) {
         store.saveManualOverrides("lifts", manualLifts)
         store.saveManualOverrides("trails", manualTrails)
         _state.update { it.copy(status = mergeNow(), snackbarMessage = "Manual overrides cleared") }
-        _state.value.previewRoute?.let { prev ->
-            previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
+        refreshActivePreview()
+    }
+
+    private fun refreshActivePreview() {
+        _state.value.previewTarget?.let { tgt ->
+            previewRouteTo(tgt.destNodeId, tgt.destLabel, preserveSelection = true, viaStop = tgt.viaStop, overrideStartId = tgt.overrideStartId)
+        } ?: _state.value.previewRoute?.let { prev ->
+            previewRouteTo(prev.destinationNodeId, prev.destinationLabel, preserveSelection = true, viaStop = prev.viaStop)
         }
     }
 
@@ -774,9 +976,7 @@ class AppController(private val appContext: Context) {
                         statusMessage = if (silent) it.statusMessage else "Synced ${snapshot.lifts.size} lifts, ${snapshot.trails.size} trails",
                     )
                 }
-                _state.value.previewRoute?.let { prev ->
-                    previewRouteTo(prev.destinationNodeId, prev.destinationLabel)
-                }
+                refreshActivePreview()
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -841,13 +1041,19 @@ class AppController(private val appContext: Context) {
                 if (!wasSimulating) {
                     NavigationForegroundService.stop(appContext)
                 }
+                val destNode = graph.nodes[update.route.destinationNodeId]
                 _state.update {
                     it.copy(
                         lastGpsFix = fix,
                         status = merged,
                         activeNav = null,
+                        arrivalInfo = ArrivalInfo(
+                            destinationNodeId = update.route.destinationNodeId,
+                            destinationLabel = completed.destinationLabel,
+                            lat = destNode?.lat ?: fix.lat,
+                            lon = destNode?.lon ?: fix.lon,
+                        ),
                         runs = runs,
-                        snackbarMessage = "Arrived at ${completed.destinationLabel}",
                     )
                 }
             } else {
@@ -889,6 +1095,7 @@ class AppController(private val appContext: Context) {
     fun destroy() {
         undoClearJob?.cancel()
         undoClearJob = null
+        stopForegroundLocation()
         stopSimulation()
         NavigationForegroundService.onLocationFix = null
         voice.shutdown()

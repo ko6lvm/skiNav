@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
+        controller.startForegroundLocation()
         if (webReady) {
             pushState(controller.state.value)
         }
@@ -188,6 +189,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        controller.startForegroundLocation()
         webView?.let { wv ->
             wv.onResume()
             wv.resumeTimers()
@@ -198,6 +200,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        controller.stopForegroundLocation()
         webView?.let { wv ->
             wv.onPause()
             wv.pauseTimers()
@@ -211,6 +214,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        controller.stopForegroundLocation()
         destroyCurrentWebView()
         super.onDestroy()
     }

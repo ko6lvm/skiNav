@@ -18,6 +18,8 @@ const {
   estimateEdgeSec,
   edgeRoutingCost,
   findShortestEdgePath,
+  findRouteWithViaEdges,
+  formatFeetOrMiles,
   findRouteAlternatives,
 } = require('../web/web_bridge.js');
 
@@ -302,4 +304,67 @@ test('web_bridge router matches golden fixture, flat avoidance, FRESH grooming b
   const costStale = edgeRoutingCost(mok, liftsMap, easyPrefs, new Set(), new Set(), null, { freshness: 'STALE', groomedTrails: new Set(['mokelumne-west']) });
   assert.ok(costFresh < costNoStatus, 'expected FRESH groomed bonus to reduce EASIEST cost');
   assert.equal(costStale, costNoStatus, 'expected STALE status to ignore grooming bonus');
+});
+
+test('web_bridge supports home-run via bridging, imperial formatting, and operating status reasons', () => {
+  const graphPath = path.resolve(__dirname, '..', 'android', 'app', 'src', 'main', 'assets', 'packs', 'bear-valley', 'graph.json');
+  const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  const homeRun = graph.trails.find((t) => t.id === 'home-run');
+  assert.ok(homeRun, 'expected home-run trail');
+
+  const edges = findRouteWithViaEdges(
+    graph,
+    'poi:day-lodge',
+    { nodeId: homeRun.topNodeId, label: homeRun.name, trailId: homeRun.id },
+    homeRun.bottomNodeId,
+    { maxDifficulty: 'double_black', priority: 'FASTEST', crowdLevel: 'QUIET', riderMode: 'SKI', allowVillageSide: false },
+  );
+  assert.ok(edges && edges.length > 0, 'expected via route through home-run even with allowVillageSide=false');
+  assert.ok(edges.some((e) => e.trailId === 'home-run'), 'expected home-run edges in via path');
+  assert.equal(edges[edges.length - 1].to, homeRun.bottomNodeId);
+
+  assert.equal(formatFeetOrMiles(0), '0 ft');
+  assert.equal(formatFeetOrMiles(100), '330 ft');
+  assert.equal(formatFeetOrMiles(804.672), '0.5 mi');
+  assert.equal(formatFeetOrMiles(1931.2128), '1.2 mi');
+
+  const tz = 'America/Los_Angeles';
+  const nowMs = Date.parse('2026-12-27T20:00:00Z');
+  const snap = parseWorkerStatusJson({
+    resortId: 'bear-valley',
+    source: 'icecoast',
+    fetchedAt: '2026-12-27T19:30:00Z',
+    observedAt: '2026-12-27T19:30:00Z',
+    lifts: {
+      grizzly: { status: 'on_hold', reason: 'High winds' },
+      koala: { status: 'delayed', reason: 'De-icing' },
+    },
+    trails: {
+      bronco: { status: 'on_hold', groomed: false, reason: 'Avalanche control' },
+      rodeo: { status: 'delayed', groomed: true, reason: 'Park grooming' },
+    },
+  });
+  const m = mergeStatus(tz, snap, {}, {}, nowMs);
+  assert.equal(m.liftStatuses.grizzly, 'on_hold');
+  assert.equal(m.liftStatuses.koala, 'delayed');
+  assert.equal(m.closedLifts.has('grizzly'), true);
+  assert.equal(m.closedLifts.has('koala'), false);
+  assert.equal(m.liftReasons.grizzly, 'High winds');
+  assert.equal(m.trailStatuses.bronco, 'on_hold');
+  assert.equal(m.trailStatuses.rodeo, 'delayed');
+  assert.equal(m.closedTrails.has('bronco'), true);
+  assert.equal(m.closedTrails.has('rodeo'), false);
+  assert.equal(m.trailReasons.bronco, 'Avalanche control');
+
+  const mOver = mergeStatus(
+    tz,
+    snap,
+    { grizzly: { isOpen: true, setAtEpochMs: nowMs - 1000 } },
+    { bronco: { isOpen: true, setAtEpochMs: nowMs - 1000 } },
+    nowMs,
+  );
+  assert.equal(mOver.closedLifts.has('grizzly'), false);
+  assert.equal(mOver.liftReasons.grizzly, undefined);
+  assert.equal(mOver.closedTrails.has('bronco'), false);
+  assert.equal(mOver.trailReasons.bronco, undefined);
 });

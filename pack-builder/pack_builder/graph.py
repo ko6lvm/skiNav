@@ -1266,6 +1266,7 @@ def build_resort_pack(
             "graph": "graph.json",
             "contours": "map/contours.geojson",
             "trails": "map/trails.geojson",
+            "trailSlope": "map/trail_slope.geojson",
             "lifts": "map/lifts.geojson",
             "pois": "map/pois.geojson",
             "zones": "map/zones.geojson",
@@ -1443,3 +1444,84 @@ def enrich_graph_terrain_profiles(
                 "startEleM": round(p_eles[0], 1),
                 "dm": p_dm,
             }
+
+
+def build_trail_slope_geojson(
+    graph: dict[str, Any],
+    sample_fn: Any,
+    trail_coords_by_id: dict[str, list[tuple[float, float]]] | None = None,
+    step_m: float = 25.0,
+) -> dict[str, Any]:
+    """Generate ~25 m split trail segments stamped with z14 downhill slope (deg).
+
+    Consecutive segments sharing the same 2° bucket (clamped 0..40°) are merged to keep
+    trail_slope.geojson compact (~240 KB raw / ~26 KB gzip).
+    """
+    edges_by_trail: dict[str, list[dict[str, Any]]] = {}
+    for edge in graph.get("edges", []):
+        if edge.get("kind") in ("trail", "bowl_connector") and edge.get("trailId"):
+            edges_by_trail.setdefault(edge["trailId"], []).append(edge)
+
+    features: list[dict[str, Any]] = []
+    for trail in graph.get("trails", []):
+        tid = trail["id"]
+        src_coords = (trail_coords_by_id or {}).get(tid)
+        if not src_coords:
+            merged_pts: list[tuple[float, float]] = []
+            for e in edges_by_trail.get(tid, []):
+                for c in e.get("coords", []):
+                    pt = (float(c[0]), float(c[1]))
+                    if not merged_pts or merged_pts[-1] != pt:
+                        merged_pts.append(pt)
+            src_coords = merged_pts
+        if not src_coords or len(src_coords) < 2:
+            continue
+
+        pts, seg_dists = _resample_polyline_m(src_coords, step_m=step_m)
+        if len(pts) < 2:
+            continue
+        eles = [float(sample_fn(la, lo)) for la, lo in pts]
+
+        cur_bucket: int | None = None
+        cur_coords: list[list[float]] = []
+
+        def flush() -> None:
+            if cur_bucket is None or len(cur_coords) < 2:
+                return
+            features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "id": tid,
+                        "statusKey": trail.get("statusKey", tid),
+                        "difficulty": trail.get("difficulty", "blue"),
+                        "isVillageSide": bool(trail.get("isVillageSide", False)),
+                        "isClosed": False,
+                        "deg": cur_bucket,
+                    },
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": cur_coords,
+                    },
+                }
+            )
+
+        for i, seg_d in enumerate(seg_dists):
+            d = max(0.5, float(seg_d))
+            deg = math.degrees(math.atan2(eles[i] - eles[i + 1], d))
+            clamped = max(0.0, min(40.0, deg))
+            bucket = int(round(clamped / 2.0) * 2)
+            p0 = [round(pts[i][1], 6), round(pts[i][0], 6)]
+            p1 = [round(pts[i + 1][1], 6), round(pts[i + 1][0], 6)]
+            if cur_bucket is None:
+                cur_bucket = bucket
+                cur_coords = [p0, p1]
+            elif bucket == cur_bucket:
+                cur_coords.append(p1)
+            else:
+                flush()
+                cur_bucket = bucket
+                cur_coords = [p0, p1]
+        flush()
+
+    return {"type": "FeatureCollection", "features": features}

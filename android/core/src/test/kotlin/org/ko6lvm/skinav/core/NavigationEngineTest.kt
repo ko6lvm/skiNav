@@ -3,6 +3,7 @@ package org.ko6lvm.skinav.core
 import org.ko6lvm.skinav.core.nav.*
 import org.ko6lvm.skinav.core.pack.ResortPackLoader
 import org.ko6lvm.skinav.core.routing.RoutePreferences
+import org.ko6lvm.skinav.core.routing.RouteViaStop
 import org.ko6lvm.skinav.core.routing.SkiRouter
 import org.ko6lvm.skinav.core.sim.RouteSimulator
 import org.ko6lvm.skinav.core.status.StatusMerger
@@ -162,5 +163,69 @@ class NavigationEngineTest {
         assertEquals("16:10", afterCloseInfo.arrivalLocal)
         assertEquals("16:00", afterCloseInfo.closeTimeLocal)
         assertEquals(-10, afterCloseInfo.minutesUntilClose)
+    }
+
+    @Test
+    fun loopingViaRouteGatesArrivalUntilTrailCompletesAndVoiceUsesFeet() {
+        val lodge = graph.manifest.primaryLodgePoiId
+        val cubMeadow = graph.trails.getValue("cub-meadow")
+        val via = RouteViaStop(nodeId = cubMeadow.topNodeId, label = cubMeadow.name, trailId = cubMeadow.id)
+        val route = SkiRouter.findRouteWithVia(graph, lodge, via, lodge, RoutePreferences(), status, t0)
+        assertNotNull(route, "Expected looping Day Lodge -> via Cub Meadow -> Day Lodge route")
+        assertTrue(route.totalDistanceM > 150.0)
+
+        val engine = NavigationEngine(graph)
+        engine.start(route, t0)
+        val startPt = graph.nodes.getValue(lodge).point
+        val earlyUpdate = engine.update(
+            GpsFix(startPt.lat, startPt.lon, 2370.0, 2.0, 180.0, 5f, t0),
+            RoutePreferences(),
+            status,
+        )
+        assertNotNull(earlyUpdate)
+        assertNotEquals(NavMotionState.ARRIVED, earlyUpdate.motionState, "Looping route must not arrive at t=0")
+        assertNull(earlyUpdate.completedRecord)
+        assertFalse(engine.isViaPassed())
+
+        val fixes = RouteSimulator.generateFixes(graph, route, t0, skiSpeedMps = 10.0, liftSpeedMps = 5.0)
+        var arrived: NavigatedRunRecord? = null
+        val cues = ArrayList<String>()
+        for (fix in fixes) {
+            val u = engine.update(fix, RoutePreferences(), status) ?: break
+            u.voiceCue?.text?.let { cues.add(it) }
+            if (u.completedRecord != null) {
+                arrived = u.completedRecord
+                break
+            }
+        }
+        assertNotNull(arrived, "Expected looping route to arrive after completing via trail")
+        assertTrue(arrived.completed)
+        for (cue in cues) {
+            assertFalse(cue.contains("meter", ignoreCase = true), "Expected imperial feet in voice cue: $cue")
+            if (cue.startsWith("In ")) {
+                assertTrue(cue.contains(" feet,"), "Expected feet pre-alert format: $cue")
+            }
+        }
+    }
+
+    @Test
+    fun skiingPreAlertVoiceCueUsesFeetBuckets() {
+        val summit = "poi:mokelumne-summit"
+        val lodge = graph.manifest.primaryLodgePoiId
+        val route = SkiRouter.findRoute(graph, summit, lodge, RoutePreferences(), status, t0)!!
+        val engine = NavigationEngine(graph)
+        engine.start(route, t0)
+        val fixes = RouteSimulator.generateFixes(graph, route, t0, skiSpeedMps = 10.0, liftSpeedMps = 5.0)
+        val preAlerts = ArrayList<String>()
+        for (fix in fixes) {
+            val u = engine.update(fix, RoutePreferences(), status) ?: break
+            val txt = u.voiceCue?.text
+            if (txt != null && txt.startsWith("In ")) {
+                preAlerts.add(txt)
+            }
+            if (u.completedRecord != null) break
+        }
+        assertTrue(preAlerts.isNotEmpty(), "Expected at least one pre-alert voice cue on summit->lodge run")
+        assertTrue(preAlerts.all { Regex("""^In \d+ feet, """).containsMatchIn(it) }, "Unexpected cue format: $preAlerts")
     }
 }

@@ -11,7 +11,7 @@ from pathlib import Path
 from build_sprites import build_sprites
 from build_styles import build_styles
 from pack_builder.dem import fetch_dem_grid, refine_points_with_epqs
-from pack_builder.graph import build_resort_pack, enrich_graph_terrain_profiles
+from pack_builder.graph import build_resort_pack, build_trail_slope_geojson, enrich_graph_terrain_profiles
 from pack_builder.osm import fetch_osm, parse_osm_elements
 from pack_builder.terrain_assets import (
     _expand_bbox_m,
@@ -103,6 +103,12 @@ def main() -> int:
         trail_coords_by_id=pack.get("trailMainCoords"),
         step_m=10.0,
     )
+    trail_slope_fc = build_trail_slope_geojson(
+        pack["graph"],
+        z14_sampler,
+        trail_coords_by_id=pack.get("trailMainCoords"),
+        step_m=25.0,
+    )
     contours = generate_highres_contours(
         mosaic_dem,
         clip_bounds=ext_4km,
@@ -148,6 +154,7 @@ def main() -> int:
         mosaic_dem,
     )
 
+    pack["geojson"]["trail_slope"] = trail_slope_fc
     pack["geojson"]["forest_canopy"] = forest_fc
     pack["geojson"]["rock_cliffs"] = rock_fc
     pack["geojson"]["piste_clearings"] = clearings_fc
@@ -194,7 +201,8 @@ def main() -> int:
     print(
         f"Vector layers: contours={len(contours['features'])}, "
         f"forest={len(forest_fc['features'])}, rock={len(rock_fc['features'])}, "
-        f"clearings={len(clearings_fc['features'])}, context={len(context_fc['features'])}"
+        f"clearings={len(clearings_fc['features'])}, context={len(context_fc['features'])}, "
+        f"trailSlope={len(trail_slope_fc['features'])}"
     )
     print(f"NAIP source: {'4-band RGB+NIR' if naip_img is not None else 'DEM fallback'}")
     print(f"Sprites: {sprite_sizes} | Styles: {style_sizes}")

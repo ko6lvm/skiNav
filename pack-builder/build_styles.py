@@ -93,8 +93,9 @@ def _make_style(
             "zone_text": "#CBD5E1",
             "zone_halo": "#0E1117",
             "diff_black_icon": "diff-black-dark",
-            "gps_fill": "#A78BFA",
-            "gps_stroke": "#0B0B0C",
+            "gps_fill": "#22D3EE",
+            "gps_halo": "#22D3EE",
+            "groomed_casing": "#FFFFFF",
         }
     else:
         pal = {
@@ -166,8 +167,9 @@ def _make_style(
             "zone_text": "#334155",
             "zone_halo": "#FFFFFF",
             "diff_black_icon": "diff-black",
-            "gps_fill": "#6D4EB3",
-            "gps_stroke": "#FFFFFF",
+            "gps_fill": "#0891B2",
+            "gps_halo": "#0891B2",
+            "groomed_casing": "#161616",
         }
 
     diff_color = [
@@ -218,14 +220,16 @@ def _make_style(
             "context": {"type": "geojson", "data": f"{p}/context.geojson"},
             "contours": {"type": "geojson", "data": f"{p}/contours.geojson"},
             "trails": {"type": "geojson", "data": f"{p}/trails.geojson"},
-            "parks": {"type": "geojson", "data": f"{p}/parks.geojson"},
+            "trail-slope": {"type": "geojson", "data": f"{p}/trail_slope.geojson"},
             "lifts": {"type": "geojson", "data": f"{p}/lifts.geojson"},
+            "parks": {"type": "geojson", "data": f"{p}/parks.geojson"},
             "pois": {"type": "geojson", "data": f"{p}/pois.geojson"},
             "route-alt-src": {"type": "geojson", "data": empty_fc},
             "route-src": {"type": "geojson", "data": empty_fc},
             "flags-src": {"type": "geojson", "data": empty_fc},
-            "gps-src": {"type": "geojson", "data": empty_fc},
             "selection-src": {"type": "geojson", "data": empty_fc},
+            "scrub-src": {"type": "geojson", "data": empty_fc},
+            "gps-src": {"type": "geojson", "data": empty_fc},
         },
         "terrain": {"source": "dem", "exaggeration": 1.35},
         "layers": [
@@ -464,6 +468,20 @@ def _make_style(
                     "line-opacity": ["case", ["boolean", ["get", "isClosed"], False], 0.30, 0.94],
                 },
             },
+            # Groomed-today corduroy casing (enabled only in Groomed trail color mode)
+            {
+                "id": "trails-groomed-casing",
+                "type": "line",
+                "source": "trails",
+                "filter": ["all", ["==", ["get", "isGroomedToday"], True], ["==", ["get", "isClosed"], False]],
+                "layout": {"line-cap": "round", "line-join": "round", "visibility": "none"},
+                "paint": {
+                    "line-color": pal["groomed_casing"],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 12.6, 5.6, 14.5, 8.2, 17, 11.2],
+                    "line-dasharray": [1.8, 1.4],
+                    "line-opacity": 0.88,
+                },
+            },
             {
                 "id": "trails-main-line",
                 "type": "line",
@@ -474,6 +492,45 @@ def _make_style(
                     "line-color": ["case", ["boolean", ["get", "isClosed"], False], pal["closed_trail"], diff_color],
                     "line-width": ["interpolate", ["linear"], ["zoom"], 12.6, 1.8, 14.5, 2.7, 17, 4.2],
                     "line-opacity": ["case", ["boolean", ["get", "isClosed"], False], 0.42, 0.98],
+                },
+            },
+            # Vector trail steepness overlay (weather-radar rainbow scale, hidden by default)
+            {
+                "id": "trails-slope-casing",
+                "type": "line",
+                "source": "trail-slope",
+                "layout": {"line-cap": "round", "line-join": "round", "visibility": "none"},
+                "paint": {
+                    "line-color": "#0B0B0C" if is_dark else "#FFFFFF",
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 12.6, 3.0, 14.5, 4.6, 17, 6.8],
+                    "line-opacity": ["case", ["boolean", ["get", "isClosed"], False], 0.25, 0.92],
+                },
+            },
+            {
+                "id": "trails-slope-line",
+                "type": "line",
+                "source": "trail-slope",
+                "layout": {"line-cap": "round", "line-join": "round", "visibility": "none"},
+                "paint": {
+                    "line-color": [
+                        "case",
+                        ["boolean", ["get", "isClosed"], False],
+                        pal["closed_trail"],
+                        [
+                            "interpolate",
+                            ["linear"],
+                            ["get", "deg"],
+                            0, "#3b82f6",
+                            4, "#06b6d4",
+                            10, "#22c55e",
+                            17, "#eab308",
+                            24, "#f97316",
+                            32, "#ef4444",
+                            40, "#d946ef",
+                        ],
+                    ],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 12.6, 1.9, 14.5, 2.9, 17, 4.4],
+                    "line-opacity": ["case", ["boolean", ["get", "isClosed"], False], 0.40, 0.98],
                 },
             },
             # Non-route lifts (sleek draped vector lines + real OSM pylons + stations + uphill chevrons)
@@ -679,6 +736,28 @@ def _make_style(
                     "circle-color": pal["route_ski"],
                     "circle-stroke-color": "#FFFFFF",
                     "circle-stroke-width": 2.8,
+                },
+            },
+            # Live profile scrub marker (radar-colored dot synced with chart scrub)
+            {
+                "id": "scrub-halo",
+                "type": "circle",
+                "source": "scrub-src",
+                "paint": {
+                    "circle-radius": 13,
+                    "circle-color": ["coalesce", ["get", "color"], pal["gps_fill"]],
+                    "circle-opacity": 0.28,
+                },
+            },
+            {
+                "id": "scrub-pin",
+                "type": "circle",
+                "source": "scrub-src",
+                "paint": {
+                    "circle-radius": 6.5,
+                    "circle-color": ["coalesce", ["get", "color"], pal["gps_fill"]],
+                    "circle-stroke-color": "#FFFFFF",
+                    "circle-stroke-width": 2.4,
                 },
             },
             # Subtle alpine zone titles
@@ -907,16 +986,36 @@ def _make_style(
                     "circle-stroke-width": 2.0,
                 },
             },
-            # GPS puck
+            # High-contrast 3-layer Electric Teal/Cyan GPS puck (distinct from Iris routes)
+            {
+                "id": "gps-accuracy-halo",
+                "type": "circle",
+                "source": "gps-src",
+                "paint": {
+                    "circle-radius": 17,
+                    "circle-color": pal["gps_halo"],
+                    "circle-opacity": 0.22,
+                },
+            },
+            {
+                "id": "gps-outer-ring",
+                "type": "circle",
+                "source": "gps-src",
+                "paint": {
+                    "circle-radius": 10.5,
+                    "circle-color": "#FFFFFF",
+                    "circle-stroke-color": "#0B0B0C",
+                    "circle-stroke-width": 1.5,
+                },
+            },
             {
                 "id": "gps-layer",
                 "type": "circle",
                 "source": "gps-src",
                 "paint": {
-                    "circle-radius": 8.0,
+                    "circle-radius": 7.0,
                     "circle-color": pal["gps_fill"],
-                    "circle-stroke-color": pal["gps_stroke"],
-                    "circle-stroke-width": 3.0,
+                    "circle-stroke-width": 0,
                 },
             },
         ],

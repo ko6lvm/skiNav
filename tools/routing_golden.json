@@ -343,6 +343,50 @@
           "Easiest"
         ]
       ]
+    },
+    {
+      "name": "lodge_to_grizzly_easiest_board_crux",
+      "start": "poi:day-lodge",
+      "dest": "lift:grizzly:base",
+      "prefs": {
+        "maxDifficulty": "double_black",
+        "priority": "EASIEST",
+        "crowdLevel": "QUIET",
+        "riderMode": "BOARD",
+        "allowVillageSide": false
+      },
+      "status": null,
+      "expectedRouteId": "e1101a23",
+      "expectedEdgeIds": [
+        "e:555",
+        "e:44",
+        "e:45",
+        "e:46",
+        "e:47",
+        "e:48",
+        "e:49",
+        "e:50",
+        "e:141",
+        "e:142",
+        "e:143",
+        "e:144",
+        "e:145",
+        "e:146",
+        "e:320"
+      ],
+      "expectedAltCount": 2,
+      "expectedAltIds": [
+        "e1101a23",
+        "8562fc8a"
+      ],
+      "expectedAltBadges": [
+        [
+          "Easiest"
+        ],
+        [
+          "Fastest"
+        ]
+      ]
     }
   ]
 }

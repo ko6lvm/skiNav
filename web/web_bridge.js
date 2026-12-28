@@ -160,16 +160,22 @@
     }
 
     const liftReasons = {};
+    const trailReasons = {};
+    const liftStatuses = {};
+    const trailStatuses = {};
     const groomedTrails = new Set();
     const closedLifts = new Set();
     const closedTrails = new Set();
 
     if (freshness === 'FRESH' && remote) {
       for (const [k, v] of Object.entries(remote.lifts || {})) {
+        liftStatuses[k] = v.status || 'unknown';
         if (v.reason) liftReasons[k] = v.reason;
         if (v.status === 'closed' || v.status === 'on_hold') closedLifts.add(k);
       }
       for (const [k, v] of Object.entries(remote.trails || {})) {
+        trailStatuses[k] = v.status || 'unknown';
+        if (v.reason) trailReasons[k] = v.reason;
         if (v.groomed) groomedTrails.add(k);
         if (v.status === 'closed' || v.status === 'on_hold') closedTrails.add(k);
       }
@@ -180,8 +186,14 @@
       if (!ov || !Number.isFinite(ov.setAtEpochMs)) continue;
       if (getResortDateKey(ov.setAtEpochMs, tz) >= today) {
         activeManualLifts.add(k);
-        if (ov.isOpen) closedLifts.delete(k);
-        else closedLifts.add(k);
+        delete liftReasons[k];
+        if (ov.isOpen) {
+          liftStatuses[k] = 'open';
+          closedLifts.delete(k);
+        } else {
+          liftStatuses[k] = 'closed';
+          closedLifts.add(k);
+        }
       }
     }
 
@@ -190,8 +202,14 @@
       if (!ov || !Number.isFinite(ov.setAtEpochMs)) continue;
       if (getResortDateKey(ov.setAtEpochMs, tz) >= today) {
         activeManualTrails.add(k);
-        if (ov.isOpen) closedTrails.delete(k);
-        else closedTrails.add(k);
+        delete trailReasons[k];
+        if (ov.isOpen) {
+          trailStatuses[k] = 'open';
+          closedTrails.delete(k);
+        } else {
+          trailStatuses[k] = 'closed';
+          closedTrails.add(k);
+        }
       }
     }
 
@@ -199,6 +217,9 @@
       freshness,
       observedAtEpochMs: remote ? remote.observedAtEpochMs : null,
       liftReasons,
+      trailReasons,
+      liftStatuses,
+      trailStatuses,
       groomedTrails,
       closedLifts,
       closedTrails,
@@ -212,7 +233,16 @@
   const TINY_LIFT_MIN_VERTICAL_M = 15;
   const MOMENTUM_CARRY_M = 40;
   const BOARD_UNSTRAP_SEC = 25;
+  const FORCED_TRAIL_BRIDGE_MULT = 25.0;
+  const METERS_TO_FEET = 3.28084;
   const TRAIL_SPEED_MPS = { green: 5.5, blue: 8.5, black: 7.5, double_black: 6.0 };
+
+  function formatFeetOrMiles(meters) {
+    const ft = Math.max(0, Number(meters) || 0) * METERS_TO_FEET;
+    if (ft <= 0) return '0 ft';
+    if (ft < 2640) return `${Math.max(10, Math.round(ft / 10) * 10)} ft`;
+    return `${(ft / 5280).toFixed(1)} mi`;
+  }
   const NOMINAL_PITCH_PCT = { green: 16.0, blue: 23.0, black: 42.0, double_black: 57.0 };
   const LABEL_MULT_ANCHORS = [1.0, 1.9, 4.5, 8.5];
 
@@ -387,6 +417,7 @@
         nodesMap: graphOrIndex.nodesById,
         outgoingMap: graphOrIndex.outgoing,
         liftsMap: graphOrIndex.liftsById instanceof Map ? graphOrIndex.liftsById : new Map(),
+        trailsMap: graphOrIndex.trailsById instanceof Map ? graphOrIndex.trailsById : new Map(),
       };
     }
     const nodesMap = new Map((graphOrIndex.nodes || []).map((n) => [n.id, n]));
@@ -396,7 +427,8 @@
       outgoingMap.get(e.from).push(e);
     }
     const liftsMap = new Map((graphOrIndex.lifts || []).map((l) => [l.id, l]));
-    return { nodesMap, outgoingMap, liftsMap };
+    const trailsMap = new Map((graphOrIndex.trails || []).map((t) => [t.id, t]));
+    return { nodesMap, outgoingMap, liftsMap, trailsMap };
   }
 
   function findShortestEdgePath(
@@ -409,6 +441,8 @@
     statusInfo = null,
     edgePenalties = null,
     bannedLiftIds = null,
+    bannedEdgeIds = null,
+    forcedTrailId = null,
   ) {
     if (!graphOrIndex || !startId || !destNodeId) return null;
     const { nodesMap, outgoingMap, liftsMap } = indexGraph(graphOrIndex);
@@ -428,9 +462,22 @@
       if (u === destNodeId) break;
       for (const e of outgoingMap.get(u) || []) {
         if (visited.has(e.to)) continue;
+        if (bannedEdgeIds && bannedEdgeIds.has(e.id)) continue;
         if (e.kind === 'lift' && e.liftId && bannedLiftIds && bannedLiftIds.has(e.liftId)) continue;
-        const w = edgeRoutingCost(e, liftsMap, prefs, closedLifts, closedTrails, destNodeId, statusInfo, edgePenalties);
-        if (!Number.isFinite(w)) continue;
+        const isForced = forcedTrailId != null && e.trailId === forcedTrailId;
+        let w;
+        if (isForced) {
+          const key = e.statusKey || e.trailId || '';
+          if (key && closedTrails && closedTrails.has(key)) continue;
+          w = Math.max(0.5, estimateEdgeSec(e, prefs.crowdLevel || 'QUIET', prefs.riderMode === 'BOARD' ? 'BOARD' : 'SKI'));
+        } else if (forcedTrailId != null) {
+          const rawW = edgeRoutingCost(e, liftsMap, prefs, closedLifts, closedTrails, destNodeId, statusInfo, edgePenalties);
+          if (!Number.isFinite(rawW)) continue;
+          w = Math.max(0.5, estimateEdgeSec(e, prefs.crowdLevel || 'QUIET', prefs.riderMode === 'BOARD' ? 'BOARD' : 'SKI')) * FORCED_TRAIL_BRIDGE_MULT;
+        } else {
+          w = edgeRoutingCost(e, liftsMap, prefs, closedLifts, closedTrails, destNodeId, statusInfo, edgePenalties);
+          if (!Number.isFinite(w)) continue;
+        }
         const nd = d + w;
         if (nd < (dist.get(e.to) ?? Infinity)) {
           dist.set(e.to, nd);
@@ -454,12 +501,68 @@
     return edgePath;
   }
 
+  function findRouteWithViaEdges(
+    graphOrIndex,
+    startId,
+    viaStop,
+    destNodeId,
+    prefs = {},
+    closedLifts = new Set(),
+    closedTrails = new Set(),
+    statusInfo = null,
+    startOnForcedTrail = false,
+  ) {
+    if (!graphOrIndex || !startId || !viaStop || !destNodeId) return null;
+    const idx = indexGraph(graphOrIndex);
+    if (!idx.nodesMap.has(startId) || !idx.nodesMap.has(destNodeId)) return null;
+    const trailId = viaStop.trailId || null;
+    const trail = trailId ? idx.trailsMap.get(trailId) : null;
+    const effPrefs = trail && trail.isVillageSide ? Object.assign({}, prefs, { allowVillageSide: true }) : prefs;
+    const combined = [];
+
+    if (trailId) {
+      if (!trail) return null;
+      const tKey = trail.statusKey || trail.id;
+      if (closedTrails && closedTrails.has(tKey)) return null;
+      if (!startOnForcedTrail && startId !== trail.topNodeId) {
+        const leg1 = findShortestEdgePath(idx, startId, trail.topNodeId, effPrefs, closedLifts, closedTrails, statusInfo);
+        if (!leg1) return null;
+        combined.push(...leg1);
+      }
+      const legStart = startOnForcedTrail ? startId : trail.topNodeId;
+      if (legStart !== trail.bottomNodeId) {
+        const tLeg = findShortestEdgePath(idx, legStart, trail.bottomNodeId, effPrefs, closedLifts, closedTrails, statusInfo, null, null, null, trailId);
+        if (!tLeg) return null;
+        combined.push(...tLeg);
+      }
+      if (trail.bottomNodeId !== destNodeId) {
+        const leg2 = findShortestEdgePath(idx, trail.bottomNodeId, destNodeId, effPrefs, closedLifts, closedTrails, statusInfo);
+        if (!leg2) return null;
+        combined.push(...leg2);
+      }
+    } else {
+      if (!idx.nodesMap.has(viaStop.nodeId)) return null;
+      if (startId !== viaStop.nodeId) {
+        const leg1 = findShortestEdgePath(idx, startId, viaStop.nodeId, effPrefs, closedLifts, closedTrails, statusInfo);
+        if (!leg1) return null;
+        combined.push(...leg1);
+      }
+      if (viaStop.nodeId !== destNodeId) {
+        const leg2 = findShortestEdgePath(idx, viaStop.nodeId, destNodeId, effPrefs, closedLifts, closedTrails, statusInfo);
+        if (!leg2) return null;
+        combined.push(...leg2);
+      }
+    }
+    return combined;
+  }
+
   function computeTerrainStats(edgePath, riderMode = 'SKI') {
     let vertDrop = 0;
     let skiDist = 0;
     let flatM = 0;
     let steepestDeg = 0;
     let steepestName = null;
+    let steepestEdgeId = null;
     const skiEdges = (edgePath || []).filter((e) => e.kind === 'trail' || e.kind === 'bowl_connector');
     const steepCands = skiEdges.filter((e) => Number(e.lengthM || 0) >= 30);
     const useCands = steepCands.length > 0 ? steepCands : skiEdges;
@@ -477,6 +580,7 @@
       if (deg > steepestDeg) {
         steepestDeg = deg;
         steepestName = e.name || null;
+        steepestEdgeId = e.id || null;
       }
     }
     const avgDeg = skiDist > 1 ? Math.atan2(vertDrop, skiDist) * (180 / Math.PI) : 0;
@@ -487,6 +591,7 @@
       avgGradeDeg: Math.round(avgDeg * 10) / 10,
       steepestDeg: Math.round(steepestDeg * 10) / 10,
       steepestName,
+      steepestEdgeId,
       flatM: Math.round(flatM * 10) / 10,
       flatPct,
     };
@@ -553,6 +658,7 @@
     closedTrails = new Set(),
     statusInfo = null,
     maxRoutes = 3,
+    viaStop = null,
   ) {
     const idx = indexGraph(graphOrIndex);
     const riderMode = prefs.riderMode === 'BOARD' ? 'BOARD' : 'SKI';
@@ -572,50 +678,74 @@
       };
     };
 
-    const bestEdges = findShortestEdgePath(idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo, null, null);
-    if (!bestEdges) return [];
-    const best = makeCand(bestEdges);
-    if (bestEdges.length === 0 || maxRoutes <= 1) {
-      return [{ id: best.id, edgePath: best.edgePath, badges: ['Fastest'], via: pickViaLabelFromEdges(best.edgePath, null), deltaSec: 0, totalDurationSec: best.totalDurationSec, liftCount: best.liftCount, stats: best.stats }];
+    if (viaStop) {
+      const viaEdges = findRouteWithViaEdges(idx, startId, viaStop, destNodeId, prefs, closedLifts, closedTrails, statusInfo);
+      if (!viaEdges) return [];
+      const c = makeCand(viaEdges);
+      return [{ id: c.id, edgePath: c.edgePath, badges: [`Via ${viaStop.label}`], via: viaStop.label, deltaSec: 0, totalDurationSec: c.totalDurationSec, liftCount: c.liftCount, stats: c.stats }];
     }
 
-    const candidates = [best];
-    const seen = new Set([best.id]);
+    const seedBestEdges = findShortestEdgePath(idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo, null, null, null, null);
+    if (!seedBestEdges) return [];
+    const seedBest = makeCand(seedBestEdges);
+    if (seedBestEdges.length === 0 || maxRoutes <= 1) {
+      return [{ id: seedBest.id, edgePath: seedBest.edgePath, badges: ['Fastest'], via: pickViaLabelFromEdges(seedBest.edgePath, null), deltaSec: 0, totalDurationSec: seedBest.totalDurationSec, liftCount: seedBest.liftCount, stats: seedBest.stats }];
+    }
+
+    const maxAllowed = seedBest.totalDurationSec * 1.4 + 120.0;
+    const candidates = [seedBest];
+    const seen = new Set([seedBest.id]);
     const pushCand = (ep) => {
-      if (!ep || ep.length === 0) return;
+      if (!ep || ep.length === 0) return null;
       const c = makeCand(ep);
       if (!seen.has(c.id)) {
         seen.add(c.id);
         candidates.push(c);
       }
+      return c;
     };
 
-    for (const prio of ['FASTEST', 'FEWEST_LIFTS', 'EASIEST']) {
-      if (prio === (prefs.priority || 'FASTEST')) continue;
-      pushCand(findShortestEdgePath(idx, startId, destNodeId, Object.assign({}, prefs, { priority: prio }), closedLifts, closedTrails, statusInfo, null, null));
+    let best = seedBest;
+    const prio = prefs.priority || 'FASTEST';
+    // 0b. EASIEST crux-ban pass: promote gentler high-overlap candidate BEFORE isDistinctEdgePath
+    if (prio === 'EASIEST' && seedBest.stats && seedBest.stats.steepestEdgeId && seedBest.stats.steepestDeg >= 30.0) {
+      const cruxEdges = findShortestEdgePath(
+        idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo,
+        null, null, new Set([seedBest.stats.steepestEdgeId]), null,
+      );
+      if (cruxEdges && cruxEdges.length > 0) {
+        const cruxCand = pushCand(cruxEdges);
+        if (cruxCand && cruxCand.totalDurationSec <= maxAllowed && cruxCand.easyScore < best.easyScore - 1e-6) {
+          best = cruxCand;
+        }
+      }
     }
 
-    const bestLiftIds = Array.from(new Set(bestEdges.filter((e) => e.kind === 'lift' && e.liftId).map((e) => e.liftId)));
+    for (const otherPrio of ['FASTEST', 'FEWEST_LIFTS', 'EASIEST']) {
+      if (otherPrio === prio) continue;
+      pushCand(findShortestEdgePath(idx, startId, destNodeId, Object.assign({}, prefs, { priority: otherPrio }), closedLifts, closedTrails, statusInfo, null, null, null, null));
+    }
+
+    const bestLiftIds = Array.from(new Set(best.edgePath.filter((e) => e.kind === 'lift' && e.liftId).map((e) => e.liftId)));
     for (const lid of bestLiftIds) {
-      pushCand(findShortestEdgePath(idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo, null, new Set([lid])));
+      pushCand(findShortestEdgePath(idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo, null, new Set([lid]), null, null));
     }
 
     const penalties = new Map();
-    let lastEdges = bestEdges;
+    let lastEdges = best.edgePath;
     for (let iter = 0; iter < 3; iter++) {
       for (const e of lastEdges) {
         if (e.kind === 'trail' || e.kind === 'bowl_connector' || e.kind === 'lift') {
           penalties.set(e.id, (penalties.get(e.id) || 1.0) * 1.6);
         }
       }
-      const next = findShortestEdgePath(idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo, penalties, null);
+      const next = findShortestEdgePath(idx, startId, destNodeId, prefs, closedLifts, closedTrails, statusInfo, penalties, null, null, null);
       if (next) {
         pushCand(next);
         lastEdges = next;
       }
     }
 
-    const maxAllowed = best.totalDurationSec * 1.4 + 120.0;
     const accepted = [best];
     for (const cand of candidates) {
       if (accepted.length >= maxRoutes) break;
@@ -625,7 +755,6 @@
       }
     }
 
-    const prio = prefs.priority || 'FASTEST';
     let ordered;
     if (prio === 'EASIEST') {
       ordered = accepted.slice().sort((a, b) => (
@@ -690,6 +819,8 @@
     estimateEdgeSec,
     edgeRoutingCost,
     findShortestEdgePath,
+    findRouteWithViaEdges,
+    formatFeetOrMiles,
     computeTerrainStats,
     findRouteAlternatives,
   };
@@ -800,10 +931,13 @@
     prefs: sanitizePrefs(loadStored('prefs', null)),
     customStartNodeId: null,
     inspectedFeature: null,
+    previewTarget: null,
+    previewError: null,
     previewRoute: null,
     previewAlternates: [],
     selectedAltIdx: 0,
     activeNav: null,
+    arrivalInfo: null,
     recents: Array.isArray(loadStored('recents', [])) ? loadStored('recents', []).slice(0, 8) : [],
     runs: Array.isArray(loadStored('runs', [])) ? loadStored('runs', []).slice(0, 100) : [],
     issueFlags: Array.isArray(loadStored('issueFlags', [])) ? loadStored('issueFlags', []) : [],
@@ -939,42 +1073,58 @@
       const first = skiEdges[0];
       const rawEles = [];
       const rawGrades = [];
+      const rawDists = [];
       let totalDist = 0;
       let totalDur = 0;
       for (const e of skiEdges) {
+        const edgeStartD = totalDist;
         totalDist += Number(e.lengthM || 0);
         totalDur += edgeDurationSec(e);
         if (Array.isArray(e.prof) && e.prof.length > 0 && e.profStepM != null && e.profStartEleM != null) {
           let curEle = Number(e.profStartEleM);
-          if (rawEles.length === 0) rawEles.push(curEle);
+          if (rawEles.length === 0) {
+            rawEles.push(curEle);
+            rawDists.push(0);
+          }
           const stM = Math.max(1, Number(e.profStepM));
-          for (const dInt of e.prof) {
-            const deltaM = Number(dInt) / 10;
+          const profTotal = stM * e.prof.length;
+          const dScale = profTotal > 1e-3 ? Number(e.lengthM || 0) / profTotal : 1;
+          for (let pIdx = 0; pIdx < e.prof.length; pIdx++) {
+            const deltaM = Number(e.prof[pIdx]) / 10;
             curEle += deltaM;
             rawEles.push(curEle);
             rawGrades.push(Math.atan2(-deltaM, stM) * (180 / Math.PI));
+            rawDists.push(edgeStartD + (pIdx + 1) * stM * dScale);
           }
         } else {
           const fn = nodesById.get(e.from);
           const tn = nodesById.get(e.to);
           const sEle = fn ? Number(fn.eleM || 0) : (rawEles.length > 0 ? rawEles[rawEles.length - 1] : 0);
           const eEle = tn ? Number(tn.eleM || 0) : sEle + Number(e.eleDeltaM || 0);
-          if (rawEles.length === 0) rawEles.push(sEle);
+          if (rawEles.length === 0) {
+            rawEles.push(sEle);
+            rawDists.push(0);
+          }
           rawEles.push(eEle);
           rawGrades.push(Number(e.lengthM || 0) > 1 ? Math.atan2(sEle - eEle, Number(e.lengthM)) * (180 / Math.PI) : 0);
+          rawDists.push(totalDist);
         }
       }
       const segCount = rawGrades.length;
       const stride = Math.max(1, Math.floor((segCount + 47) / 48));
       const elesOut = [Math.round(rawEles[0] * 10) / 10];
       const gradesOut = [];
+      const sampleDistOut = [0];
       for (let i = 0; i < segCount; i += stride) {
         const end = Math.min(segCount, i + stride);
         let sumG = 0;
         for (let k = i; k < end; k++) sumG += rawGrades[k];
         elesOut.push(Math.round(rawEles[end] * 10) / 10);
         gradesOut.push(Math.round((sumG / Math.max(1, end - i)) * 10) / 10);
+        sampleDistOut.push(Math.round(rawDists[end] * 10) / 10);
       }
+      const roundedDist = Math.round(totalDist * 10) / 10;
+      if (sampleDistOut.length > 0) sampleDistOut[sampleDistOut.length - 1] = roundedDist;
       const firstMapped = skiEdges.find((e) => edgeToStep.has(e.id)) || first;
       const displayEdge = skiEdges.find((e) => e.kind !== 'connector') || firstMapped;
       legs.push({
@@ -983,11 +1133,12 @@
         stepIndex: edgeToStep.get(firstMapped.id) || 0,
         startEleM: elesOut[0],
         endEleM: elesOut[elesOut.length - 1],
-        distanceM: Math.round(totalDist * 10) / 10,
+        distanceM: roundedDist,
         durationSec: Math.round(totalDur * 10) / 10,
         stepM: Math.round((gradesOut.length ? totalDist / gradesOut.length : totalDist) * 10) / 10,
         elevationsM: elesOut,
         gradesDeg: gradesOut,
+        sampleDistM: sampleDistOut,
       });
       skiEdges = [];
     };
@@ -999,17 +1150,19 @@
         const tn = nodesById.get(e.to);
         const sEle = Math.round(((fn ? Number(fn.eleM || 0) : 0)) * 10) / 10;
         const eEle = Math.round(((tn ? Number(tn.eleM || 0) : sEle + Number(e.eleDeltaM || 0))) * 10) / 10;
+        const roundedLiftDist = Math.round(Number(e.lengthM || 0) * 10) / 10;
         legs.push({
           kind: 'lift',
           name: e.name,
           stepIndex: edgeToStep.get(e.id) || 0,
           startEleM: sEle,
           endEleM: eEle,
-          distanceM: Math.round(Number(e.lengthM || 0) * 10) / 10,
+          distanceM: roundedLiftDist,
           durationSec: Math.round(edgeDurationSec(e) * 10) / 10,
-          stepM: Math.round(Number(e.lengthM || 0) * 10) / 10,
+          stepM: roundedLiftDist,
           elevationsM: [sEle, eEle],
           gradesDeg: [],
+          sampleDistM: [0, roundedLiftDist],
         });
       } else {
         skiEdges.push(e);
@@ -1019,7 +1172,7 @@
     return legs;
   }
 
-  function materializeRoute(edgePath, startId, destNodeId, destLabel) {
+  function materializeRoute(edgePath, startId, destNodeId, destLabel, viaStop = null) {
 
     const features = [];
     let skiCoords = [];
@@ -1205,6 +1358,12 @@
       : null;
 
     const edgeIds = edgePath.map((e) => e.id);
+    const edgeStarts = [];
+    let cumEdgeM = 0;
+    for (const e of edgePath) {
+      edgeStarts.push(cumEdgeM);
+      cumEdgeM += Number(e.lengthM || 0);
+    }
     const terrainStats = computeTerrainStats(edgePath, appState.prefs.riderMode);
     const profileLegs = buildProfileLegsForPath(edgePath, steps);
 
@@ -1224,6 +1383,7 @@
       closingWarning,
       terrainStats,
       profileLegs,
+      viaStop: viaStop ? Object.assign({}, viaStop) : null,
       bounds: {
         south: south - padLat,
         west: west - padLon,
@@ -1232,19 +1392,36 @@
       },
       routeGeoJson: { type: 'FeatureCollection', features },
       steps,
+      _edgeIds: edgeIds,
+      _edgeStarts: edgeStarts,
       _polylineLatLon: polylineLatLon,
     };
   }
 
-  function computeRoute(destNodeId, destLabel, overrideStartId) {
+  function computeRoute(destNodeId, destLabel, overrideStartId, viaStop = null, startOnForcedTrail = false) {
     if (!graph || !destNodeId) return null;
     const startId = overrideStartId || resolveStartNode();
     if (!startId || !nodesById.has(startId) || !nodesById.has(destNodeId)) return null;
     const merged = getMergedStatus();
     const statusInfo = { freshness: merged.freshness, groomedTrails: merged.groomedTrails };
+    if (viaStop) {
+      const viaEdges = findRouteWithViaEdges(
+        { nodesById, outgoing, liftsById, trailsById },
+        startId,
+        viaStop,
+        destNodeId,
+        appState.prefs,
+        merged.closedLifts,
+        merged.closedTrails,
+        statusInfo,
+        startOnForcedTrail,
+      );
+      if (viaEdges == null) return null;
+      return materializeRoute(viaEdges, startId, destNodeId, destLabel, viaStop);
+    }
     if (appState.prefs.priority === 'EASIEST' && startId !== destNodeId) {
       const alts = findRouteAlternatives(
-        { nodesById, outgoing, liftsById },
+        { nodesById, outgoing, liftsById, trailsById },
         startId,
         destNodeId,
         appState.prefs,
@@ -1256,7 +1433,7 @@
       return alts.length > 0 ? materializeRoute(alts[0].edgePath, startId, destNodeId, destLabel) : null;
     }
     const edgePath = findShortestEdgePath(
-      { nodesById, outgoing, liftsById },
+      { nodesById, outgoing, liftsById, trailsById },
       startId,
       destNodeId,
       appState.prefs,
@@ -1268,16 +1445,44 @@
     return materializeRoute(edgePath, startId, destNodeId, destLabel);
   }
 
-  function computePreviewAlternatives(destNodeId, destLabel, overrideStartId, preserveSelection = true) {
+  function getResolvedStartLabel() {
+    if (appState.customStartNodeId) return getNodeLabel(appState.customStartNodeId);
+    if (appState.previewTarget && appState.previewTarget.overrideStartId) {
+      return getNodeLabel(appState.previewTarget.overrideStartId);
+    }
+    if (hasFreshInResortGps()) return 'Current location';
+    return 'Auto (Day Lodge)';
+  }
+
+  function computePreviewAlternatives(destNodeId, destLabel, overrideStartId, preserveSelection = true, viaStop = undefined) {
     if (!graph || !destNodeId) return false;
+    const prevTarget = appState.previewTarget;
+    const effVia = viaStop === undefined
+      ? (prevTarget && prevTarget.destNodeId === destNodeId ? (prevTarget.viaStop || null) : null)
+      : (viaStop || null);
+    const effLabel = destLabel || (prevTarget && prevTarget.destNodeId === destNodeId ? prevTarget.destLabel : getNodeLabel(destNodeId));
+    appState.previewTarget = {
+      destNodeId,
+      destLabel: effLabel,
+      viaStop: effVia,
+      overrideStartId: overrideStartId || null,
+    };
+
     const startId = overrideStartId || resolveStartNode();
-    if (!startId || !nodesById.has(startId) || !nodesById.has(destNodeId)) return false;
+    const startLbl = overrideStartId ? getNodeLabel(overrideStartId) : getResolvedStartLabel();
+    if (!startId || !nodesById.has(startId) || !nodesById.has(destNodeId)) {
+      appState.previewRoute = null;
+      appState.previewAlternates = [];
+      appState.selectedAltIdx = 0;
+      appState.previewError = `No open route from ${startLbl} to ${effLabel} with current filters or closures.`;
+      return false;
+    }
     const prevSelectedId = preserveSelection && appState.previewRoute && appState.previewRoute.destinationNodeId === destNodeId
       ? appState.previewRoute.routeId
       : null;
     const merged = getMergedStatus();
     const altsRaw = findRouteAlternatives(
-      { nodesById, outgoing, liftsById },
+      { nodesById, outgoing, liftsById, trailsById },
       startId,
       destNodeId,
       appState.prefs,
@@ -1285,13 +1490,23 @@
       merged.closedTrails,
       { freshness: merged.freshness, groomedTrails: merged.groomedTrails },
       3,
+      effVia,
     );
-    if (altsRaw.length === 0) return false;
+    if (altsRaw.length === 0) {
+      appState.previewRoute = null;
+      appState.previewAlternates = [];
+      appState.selectedAltIdx = 0;
+      appState.previewError = startId === destNodeId && !effVia
+        ? `Start and destination are the same (${effLabel}). Change start to plan a route.`
+        : `No open route from ${startLbl} to ${effLabel} with current filters or closures.`;
+      return false;
+    }
+    appState.previewError = null;
     const alts = altsRaw.map((a) => ({
       id: a.id,
       badges: a.badges,
       via: a.via,
-      route: materializeRoute(a.edgePath, startId, destNodeId, destLabel),
+      route: materializeRoute(a.edgePath, startId, destNodeId, effLabel, effVia),
     }));
     const keepIdx = prevSelectedId ? alts.findIndex((a) => a.id === prevSelectedId) : -1;
     const idx = keepIdx >= 0 ? keepIdx : 0;
@@ -1374,8 +1589,19 @@
 
   function stripRouteForUi(route) {
     if (!route) return null;
-    const { _polylineLatLon, ...pub } = route;
+    const { _polylineLatLon, _edgeIds, _edgeStarts, ...pub } = route;
     return pub;
+  }
+
+  function statusLabelFor(opStatus, isOpen) {
+    switch (opStatus) {
+      case 'on_hold': return 'On Hold';
+      case 'delayed': return 'Delayed';
+      case 'scheduled': return 'Scheduled';
+      case 'closed': return 'Closed';
+      case 'open': return 'Open';
+      default: return isOpen ? 'Open' : 'Closed';
+    }
   }
 
   function buildInspectedFeature(kind, id) {
@@ -1385,18 +1611,22 @@
       const l = liftsById.get(id);
       const base = nodesById.get(l.baseNodeId) || { lat: 0, lon: 0 };
       const key = l.statusKey || l.id;
+      const isOpen = !merged.closedLifts.has(key);
+      const opStatus = merged.liftStatuses[key] || (isOpen ? 'open' : 'closed');
       return {
         kind: 'lift',
         id: l.id,
         title: l.name,
-        subtitle: `${LIFT_TYPE_LABEL[l.type] || 'Chairlift'} · ${!merged.closedLifts.has(key) ? 'Open' : 'Closed'}`,
+        subtitle: `${LIFT_TYPE_LABEL[l.type] || 'Chairlift'} · ${statusLabelFor(opStatus, isOpen)}`,
         routeNodeId: l.baseNodeId,
         routeLabel: `${l.name} Base`,
         lat: base.lat,
         lon: base.lon,
         statusKey: key,
         isLift: true,
-        isOpen: !merged.closedLifts.has(key),
+        isOpen,
+        operatingStatus: opStatus,
+        reason: merged.liftReasons[key] || null,
         isGroomed: false,
         difficulty: null,
         badgeLabel: l.zone || 'Lift',
@@ -1410,6 +1640,8 @@
       const t = trailsById.get(id);
       const top = nodesById.get(t.topNodeId) || { lat: 0, lon: 0 };
       const key = t.statusKey || t.id;
+      const isOpen = !merged.closedTrails.has(key);
+      const opStatus = merged.trailStatuses[key] || (isOpen ? 'open' : 'closed');
       const tags = [];
       if (t.isVillageSide) tags.push('Village Side');
       if (t.isBowl) tags.push('Bowl');
@@ -1422,14 +1654,17 @@
         kind: 'trail',
         id: t.id,
         title: t.name,
-        subtitle: [DIFF_LABEL[t.difficulty] || t.difficulty, !merged.closedTrails.has(key) ? 'Open' : 'Closed', ...(merged.groomedTrails.has(key) ? ['Groomed'] : []), ...tags].join(' · '),
+        subtitle: [DIFF_LABEL[t.difficulty] || t.difficulty, statusLabelFor(opStatus, isOpen), ...(merged.groomedTrails.has(key) ? ['Groomed'] : []), ...tags].join(' · '),
         routeNodeId: t.topNodeId,
         routeLabel: `Top of ${t.name}`,
+        bottomNodeId: t.bottomNodeId,
         lat: top.lat,
         lon: top.lon,
         statusKey: key,
         isLift: false,
-        isOpen: !merged.closedTrails.has(key),
+        isOpen,
+        operatingStatus: opStatus,
+        reason: merged.trailReasons[key] || null,
         isGroomed: merged.groomedTrails.has(key),
         difficulty: t.difficulty,
         badgeLabel: DIFF_LABEL[t.difficulty] || t.difficulty,
@@ -1571,13 +1806,75 @@
             pushState();
           }
         },
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 },
       );
       return true;
     } catch (_e) {
       if (!silent) showToast('Could not start browser GPS');
       return false;
     }
+  }
+
+  function matchAlongRouteWeb(fix, route, minStepIdx, minEdgePos, corridorM, viaPassed = true) {
+    const edgeIds = route._edgeIds || [];
+    const edgeStarts = route._edgeStarts || [];
+    if (edgeIds.length === 0) return { stepIdx: minStepIdx, edgePos: 0, edgeAlongM: 0, alongRouteM: 0, distanceM: 0 };
+    const startStep = Math.max(0, Math.min(route.steps.length - 1, minStepIdx || 0));
+    const winEnd = Math.min(route.steps.length - 1, startStep + 1);
+    const edgeToStep = new Map();
+    for (const s of route.steps) {
+      for (const eid of s.edgeIds || []) {
+        if (!edgeToStep.has(eid)) edgeToStep.set(eid, s.stepIndex);
+      }
+    }
+    const posSteps = [];
+    let curS = 0;
+    for (const eid of edgeIds) {
+      if (edgeToStep.has(eid)) curS = edgeToStep.get(eid);
+      posSteps.push(Math.max(0, Math.min(route.steps.length - 1, curS)));
+    }
+    const safeMinPos = Math.max(0, Math.min(edgeIds.length - 1, minEdgePos || 0));
+    const via = route.viaStop;
+    let viaGatePos = -1;
+    if (via) {
+      if (via.trailId) {
+        for (let i = edgeIds.length - 1; i >= 0; i--) {
+          const e = edgesById.get(edgeIds[i]);
+          if (e && e.trailId === via.trailId) { viaGatePos = i; break; }
+        }
+      } else {
+        viaGatePos = edgeIds.findIndex((eid) => { const e = edgesById.get(eid); return e && e.to === via.nodeId; });
+      }
+    }
+    const maxSearchPos = (!viaPassed && viaGatePos >= safeMinPos) ? Math.min(edgeIds.length - 1, viaGatePos) : edgeIds.length - 1;
+    let winEndPos = safeMinPos;
+    for (let pos = safeMinPos; pos <= maxSearchPos; pos++) {
+      if (posSteps[pos] <= winEnd) winEndPos = pos;
+      else break;
+    }
+
+    const scanPositions = (fromPos, toPos) => {
+      let best = null;
+      for (let pos = fromPos; pos <= toPos; pos++) {
+        const edge = edgesById.get(edgeIds[pos]);
+        if (!edge || !edge.coords) continue;
+        const proj = projectToPolyline(fix.lat, fix.lon, edge.coords);
+        const alongEdge = Math.max(0, Math.min(Number(edge.lengthM || 0), proj.alongM));
+        const alongTotal = (edgeStarts[pos] || 0) + alongEdge;
+        if (!best || proj.distanceM < best.distanceM) {
+          best = { stepIdx: posSteps[pos], edgePos: pos, edgeAlongM: alongEdge, alongRouteM: alongTotal, distanceM: proj.distanceM };
+        }
+      }
+      return best;
+    };
+
+    const winMatch = scanPositions(safeMinPos, winEndPos);
+    if (winMatch && winMatch.distanceM <= corridorM) return winMatch;
+    if (winEndPos < maxSearchPos) {
+      const rest = scanPositions(winEndPos + 1, maxSearchPos);
+      if (rest && (!winMatch || rest.distanceM + 5 < winMatch.distanceM)) return rest;
+    }
+    return winMatch || { stepIdx: startStep, edgePos: safeMinPos, edgeAlongM: 0, alongRouteM: edgeStarts[safeMinPos] || 0, distanceM: Infinity };
   }
 
   function updateActiveNavFromGps(fix) {
@@ -1587,8 +1884,44 @@
     const destNode = nodesById.get(route.destinationNodeId);
     if (!destNode) return;
 
+    const effectiveCorridor = ROUTE_CORRIDOR_M + Math.min(20, fix.accuracyM || 0);
+    const match = matchAlongRouteWeb(fix, route, nav._stepIdx || 0, nav._edgePos || 0, effectiveCorridor, nav._viaPassed !== false);
     const distToDest = haversineM(fix.lat, fix.lon, destNode.lat, destNode.lon);
-    if (distToDest <= ARRIVAL_RADIUS_M) {
+
+    let viaPassed = nav._viaPassed !== false;
+    const via = route.viaStop;
+    const edgeIds = route._edgeIds || [];
+    if (via && !viaPassed) {
+      const matchedEdge = edgesById.get(edgeIds[match.edgePos]);
+      if (via.trailId) {
+        const trail = trailsById.get(via.trailId);
+        let lastPos = -1;
+        for (let i = edgeIds.length - 1; i >= 0; i--) {
+          const e = edgesById.get(edgeIds[i]);
+          if (e && e.trailId === via.trailId) { lastPos = i; break; }
+        }
+        const botNode = trail ? nodesById.get(trail.bottomNodeId) : null;
+        if ((lastPos >= 0 && match.edgePos > lastPos) ||
+            (matchedEdge && trail && matchedEdge.to === trail.bottomNodeId && match.edgeAlongM >= Number(matchedEdge.lengthM || 0) - 25) ||
+            (botNode && haversineM(fix.lat, fix.lon, botNode.lat, botNode.lon) <= ARRIVAL_RADIUS_M && match.edgePos >= lastPos)) {
+          viaPassed = true;
+        }
+      } else {
+        const viaIdx = edgeIds.findIndex((eid) => { const e = edgesById.get(eid); return e && e.to === via.nodeId; });
+        const viaNode = nodesById.get(via.nodeId);
+        if ((viaIdx >= 0 && match.edgePos > viaIdx) ||
+            (viaNode && haversineM(fix.lat, fix.lon, viaNode.lat, viaNode.lon) <= ARRIVAL_RADIUS_M && (viaIdx < 0 || match.edgePos >= viaIdx))) {
+          viaPassed = true;
+        }
+      }
+    }
+
+    const progressReady = route.totalDistanceM <= 80 ||
+      match.alongRouteM >= route.totalDistanceM - 60 ||
+      (match.stepIdx >= route.steps.length - 2 && route.steps.length >= 2);
+    const viaReady = !via || viaPassed || route.totalDistanceM <= 80;
+
+    if (distToDest <= ARRIVAL_RADIUS_M && progressReady && viaReady) {
       const rec = {
         id: `${route.destinationNodeId}:${Date.now()}`,
         startLabel: route.startLabel,
@@ -1603,22 +1936,27 @@
       appState.runs = appState.runs.slice(0, 100);
       saveStored('runs', appState.runs);
       speakCue(`Arrived at ${route.destinationLabel}`);
-      showToast(`Arrived at ${route.destinationLabel}`);
+      appState.arrivalInfo = {
+        destinationNodeId: route.destinationNodeId,
+        destinationLabel: route.destinationLabel,
+        lat: destNode.lat,
+        lon: destNode.lon,
+      };
       appState.activeNav = null;
-      stopGeoWatch();
+      if (document.visibilityState === 'hidden') stopGeoWatch();
       return;
     }
 
-    const proj = projectToPolyline(fix.lat, fix.lon, route._polylineLatLon);
-    const effectiveCorridor = ROUTE_CORRIDOR_M + Math.min(20, fix.accuracyM || 0);
     let motionState = fix.speedMps < 0.7 ? 'STOPPED' : 'SKIING';
-
-    if (proj.distanceM > effectiveCorridor) {
+    if (match.distanceM > effectiveCorridor) {
       if (offRouteSinceMs == null) offRouteSinceMs = Date.now();
       if (Date.now() - offRouteSinceMs >= REROUTE_AFTER_MS) {
         const near = nearestNodeId(fix.lat, fix.lon, 250);
         if (near) {
-          const rerouted = computeRoute(route.destinationNodeId, route.destinationLabel, near);
+          const onForced = Boolean(via && !viaPassed && via.trailId && (outgoing.get(near) || []).some((e) => e.trailId === via.trailId));
+          const rerouted = (via && !viaPassed)
+            ? computeRoute(route.destinationNodeId, route.destinationLabel, near, via, onForced)
+            : computeRoute(route.destinationNodeId, route.destinationLabel, near);
           if (rerouted) {
             offRouteSinceMs = null;
             speakCue('Rerouting');
@@ -1633,28 +1971,14 @@
       offRouteSinceMs = null;
     }
 
-    let stepIdx = nav._stepIdx || 0;
-    let bestIdx = stepIdx;
-    let bestD = Infinity;
-    for (let i = stepIdx; i < route.steps.length; i++) {
-      const s = route.steps[i];
-      const eids = s.edgeIds || [];
-      for (const eid of eids) {
-        const edge = edgesById.get(eid);
-        if (!edge || !edge.coords) continue;
-        const d = projectToPolyline(fix.lat, fix.lon, edge.coords).distanceM;
-        if (d < bestD) {
-          bestD = d;
-          bestIdx = i;
-        }
-      }
-    }
+    const bestIdx = match.stepIdx;
     const curStep = route.steps[bestIdx] || route.steps[0];
     const nextStep = route.steps[bestIdx + 1] || null;
     if (curStep && curStep.action === 'BOARD_LIFT') motionState = 'RIDING_LIFT';
 
     const distToNext = nextStep ? haversineM(fix.lat, fix.lon, nextStep.lat, nextStep.lon) : distToDest;
-    const remDist = proj.totalLengthM > 0 ? Math.max(0, proj.totalLengthM - proj.alongM) : route.totalDistanceM;
+    const clampedAlong = Math.max(0, Math.min(route.totalDistanceM, match.alongRouteM));
+    const remDist = Math.max(0, route.totalDistanceM - clampedAlong);
     let remDur = 0;
     for (let k = bestIdx + 1; k < route.steps.length; k++) remDur += route.steps[k].durationSec || 0;
     if (curStep && curStep.distanceM > 1) {
@@ -1668,16 +1992,18 @@
       const key = `pre:${nextStep.stepIndex}:${nextStep.title}`;
       if (lastAnnouncedKey !== key) {
         lastAnnouncedKey = key;
-        speakCue(`In ${Math.round(distToNext)} meters, ${nextStep.title}`);
+        const feet50 = Math.max(50, Math.round((distToNext * METERS_TO_FEET) / 50) * 50);
+        speakCue(`In ${feet50} feet, ${nextStep.title}`);
       }
     }
 
     const clock = computeClosingInfo(manifest, remDur, Date.now());
-    nav._stepIdx = bestIdx;
     appState.activeNav = {
       motionState,
       distanceToNextStepM: distToNext,
       remainingDistanceM: remDist,
+      alongRouteM: clampedAlong,
+      viaPassed,
       remainingDurationSec: remDur,
       arrivalLocal: clock.arrivalLocal,
       closeTimeLocal: clock.closeTimeLocal,
@@ -1688,6 +2014,8 @@
       route: stripRouteForUi(route),
       _rawRoute: route,
       _stepIdx: bestIdx,
+      _edgePos: match.edgePos,
+      _viaPassed: viaPassed,
       _startedAtMs: nav._startedAtMs,
       _rerouteCount: nav._rerouteCount || 0,
     };
@@ -1699,6 +2027,9 @@
     offRouteSinceMs = null;
     lastAnnouncedKey = null;
     appState.previewRoute = null;
+    appState.previewTarget = null;
+    appState.previewError = null;
+    appState.arrivalInfo = null;
     appState.inspectedFeature = null;
 
     const step0 = route.steps[0] || null;
@@ -1708,6 +2039,8 @@
       motionState: step0 && step0.action === 'BOARD_LIFT' ? 'RIDING_LIFT' : 'SKIING',
       distanceToNextStepM: step0 ? step0.distanceM : 0,
       remainingDistanceM: route.totalDistanceM,
+      alongRouteM: 0,
+      viaPassed: !route.viaStop,
       remainingDurationSec: route.totalDurationSec,
       arrivalLocal: clock.arrivalLocal,
       closeTimeLocal: clock.closeTimeLocal,
@@ -1718,6 +2051,8 @@
       route: stripRouteForUi(route),
       _rawRoute: route,
       _stepIdx: 0,
+      _edgePos: 0,
+      _viaPassed: !route.viaStop,
       _startedAtMs: Date.now(),
       _rerouteCount: rerouteCount,
     };
@@ -1729,8 +2064,14 @@
         idx++;
         if (idx >= route.steps.length) {
           stopSim();
+          const destNode = nodesById.get(route.destinationNodeId);
           speakCue(`Arrived at ${route.destinationLabel}`);
-          showToast(`Arrived at ${route.destinationLabel}`);
+          appState.arrivalInfo = {
+            destinationNodeId: route.destinationNodeId,
+            destinationLabel: route.destinationLabel,
+            lat: destNode ? destNode.lat : 38.4926,
+            lon: destNode ? destNode.lon : -120.0442,
+          };
           appState.activeNav = null;
           pushState();
           return;
@@ -1743,6 +2084,7 @@
           remDist += route.steps[k].distanceM || 0;
           remDur += route.steps[k].durationSec || 0;
         }
+        const alongSim = Math.max(0, route.totalDistanceM - remDist);
         appState.gpsFix = {
           lat: cur.lat,
           lon: cur.lon,
@@ -1757,6 +2099,7 @@
           motionState: cur.action === 'BOARD_LIFT' ? 'RIDING_LIFT' : cur.action === 'ARRIVE' ? 'ARRIVED' : 'SKIING',
           distanceToNextStepM: cur.distanceM || 0,
           remainingDistanceM: remDist,
+          alongRouteM: alongSim,
           remainingDurationSec: remDur,
           arrivalLocal: clk.arrivalLocal,
           closeTimeLocal: clk.closeTimeLocal,
@@ -1805,8 +2148,9 @@
       if (!silent) {
         appState.statusMessage = `Synced ${Object.keys(parsed.lifts).length} lifts, ${Object.keys(parsed.trails).length} trails`;
       }
-      if (appState.previewRoute) {
-        computePreviewAlternatives(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel);
+      if (appState.previewRoute || appState.previewTarget) {
+        const tgt = appState.previewTarget || appState.previewRoute;
+        computePreviewAlternatives(tgt.destNodeId || tgt.destinationNodeId, tgt.destLabel || tgt.destinationLabel, tgt.overrideStartId || null, true, tgt.viaStop || null);
       }
       pushState();
     } catch (err) {
@@ -1864,7 +2208,7 @@
     };
     let activeNavPub = null;
     if (appState.activeNav) {
-      const { _rawRoute, _stepIdx, _startedAtMs, _rerouteCount, ...pubNav } = appState.activeNav;
+      const { _rawRoute, _stepIdx, _edgePos, _viaPassed, _startedAtMs, _rerouteCount, ...pubNav } = appState.activeNav;
       activeNavPub = pubNav;
     }
     const alts = appState.previewAlternates || [];
@@ -1910,19 +2254,25 @@
         manualLiftKeys: Array.from(merged.activeManualLifts),
         manualTrailKeys: Array.from(merged.activeManualTrails),
         liftReasons: merged.liftReasons,
+        trailReasons: merged.trailReasons,
+        liftStatuses: merged.liftStatuses,
+        trailStatuses: merged.trailStatuses,
         workerUrl: appState.workerUrl,
         isRefreshing: appState.isRefreshing,
         statusMessage: appState.statusMessage,
       },
       prefs: Object.assign({}, appState.prefs),
       customStartNodeId: appState.customStartNodeId,
-      customStartLabel: getNodeLabel(appState.customStartNodeId),
+      customStartLabel: getResolvedStartLabel(),
       inspectedFeature: appState.inspectedFeature,
+      previewTarget: appState.previewTarget,
+      previewError: appState.previewError,
       previewRoute: previewPub,
       previewAlternates: previewAlternatesPub,
       selectedAltIdx: selIdx,
       altRouteGeoJson,
       activeNav: activeNavPub,
+      arrivalInfo: appState.arrivalInfo,
       recents: appState.recents.slice(),
       runs: appState.runs.slice(),
       issueFlags: appState.issueFlags.slice(),
@@ -1959,6 +2309,9 @@
         if (info) {
           appState.inspectedFeature = info;
           appState.previewRoute = null;
+          appState.previewTarget = null;
+          appState.previewError = null;
+          appState.arrivalInfo = null;
           pushState();
         }
         break;
@@ -1972,6 +2325,9 @@
           saveStored('recents', appState.recents);
           appState.inspectedFeature = info;
           appState.previewRoute = null;
+          appState.previewTarget = null;
+          appState.previewError = null;
+          appState.arrivalInfo = null;
           pushState();
         }
         break;
@@ -1982,14 +2338,69 @@
         pushState();
         break;
       case 'previewRoute': {
-        if (computePreviewAlternatives(msg.destNodeId, msg.destLabel)) {
-          appState.inspectedFeature = null;
-        } else {
-          showToast('No open route matches current filters');
-        }
+        appState.inspectedFeature = null;
+        appState.arrivalInfo = null;
+        computePreviewAlternatives(msg.destNodeId, msg.destLabel, msg.overrideStartId || null, true, msg.viaStop || null);
         pushState();
         break;
       }
+      case 'skiFullRun': {
+        const t = trailsById.get(msg.trailId);
+        if (t) {
+          appState.inspectedFeature = null;
+          appState.arrivalInfo = null;
+          const via = { nodeId: t.topNodeId, label: t.name, trailId: t.id };
+          computePreviewAlternatives(t.bottomNodeId, `Bottom of ${t.name}`, null, false, via);
+          pushState();
+        }
+        break;
+      }
+      case 'setViaStop': {
+        const tgt = appState.previewTarget || (appState.previewRoute ? { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel } : null);
+        if (tgt && msg.viaStop && msg.viaStop.nodeId) {
+          computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, tgt.overrideStartId || null, false, msg.viaStop);
+          pushState();
+        }
+        break;
+      }
+      case 'clearViaStop': {
+        const tgt = appState.previewTarget || (appState.previewRoute ? { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel } : null);
+        if (tgt) {
+          computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, tgt.overrideStartId || null, false, null);
+          pushState();
+        }
+        break;
+      }
+      case 'dismissArrival':
+        appState.arrivalInfo = null;
+        pushState();
+        break;
+      case 'locate':
+        ensureGeoWatch(false);
+        if (navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              appState.hasLocationPermission = true;
+              appState.gpsFix = {
+                lat: pos.coords.latitude,
+                lon: pos.coords.longitude,
+                bearingDeg: Number.isFinite(pos.coords.heading) ? pos.coords.heading : 0,
+                speedMps: Number.isFinite(pos.coords.speed) ? pos.coords.speed : 0,
+                eleM: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 2350,
+                accuracyM: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 15,
+              };
+              appState.gpsFixReceivedAtMs = Date.now();
+              if (!hasFreshInResortGps()) {
+                showToast('GPS active — outside Bear Valley');
+              }
+              pushState();
+            },
+            () => {},
+            { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 },
+          );
+        }
+        pushState();
+        break;
       case 'selectAlternate': {
         const idx = Number(msg.idx);
         if (Number.isInteger(idx) && idx >= 0 && idx < appState.previewAlternates.length) {
@@ -2016,6 +2427,7 @@
           }
           if (ok) {
             appState.inspectedFeature = null;
+            appState.arrivalInfo = null;
           } else {
             showToast('Already at Day Lodge or no open route');
           }
@@ -2025,27 +2437,33 @@
       }
       case 'setCustomStart':
         appState.customStartNodeId = msg.nodeId || null;
-        if (appState.previewRoute) {
-          computePreviewAlternatives(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel);
+        if (appState.previewRoute || appState.previewTarget) {
+          const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+          computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, null, true, tgt.viaStop || null);
         }
         pushState();
         break;
       case 'dismissPreview':
         appState.previewRoute = null;
+        appState.previewTarget = null;
+        appState.previewError = null;
         appState.previewAlternates = [];
         appState.selectedAltIdx = 0;
         pushState();
         break;
       case 'startNavigation': {
         const route = msg.destNodeId
-          ? computeRoute(msg.destNodeId, msg.destLabel)
+          ? computeRoute(msg.destNodeId, msg.destLabel, msg.overrideStartId || null, msg.viaStop || null)
           : appState.previewRoute;
         if (route) {
           appState.previewAlternates = [];
           appState.selectedAltIdx = 0;
           startNavigationRoute(route, Boolean(msg.simulate));
+        } else if (msg.destNodeId) {
+          appState.inspectedFeature = null;
+          computePreviewAlternatives(msg.destNodeId, msg.destLabel, msg.overrideStartId || null, false, msg.viaStop || null);
         } else {
-          showToast('No open route matches current filters');
+          showToast(appState.previewError || 'No open route matches current filters');
         }
         pushState();
         break;
@@ -2054,7 +2472,7 @@
         if (appState.activeNav) {
           lastStopped = { route: appState.activeNav._rawRoute || appState.activeNav.route, wasSimulating: Boolean(simTimer) };
           stopSim();
-          stopGeoWatch();
+          if (document.visibilityState === 'hidden') stopGeoWatch();
           appState.activeNav = null;
           setUndo('stop_nav', 'Navigation ended', 'Resume');
           pushState();
@@ -2071,7 +2489,12 @@
       case 'forceReroute':
         if (appState.activeNav) {
           const curRoute = appState.activeNav._rawRoute || appState.activeNav.route;
-          const rerouted = computeRoute(curRoute.destinationNodeId, curRoute.destinationLabel);
+          const keepVia = curRoute.viaStop && appState.activeNav._viaPassed === false ? curRoute.viaStop : null;
+          const near = appState.gpsFix ? nearestNodeId(appState.gpsFix.lat, appState.gpsFix.lon, 500) : null;
+          const onForced = Boolean(keepVia && keepVia.trailId && near && (outgoing.get(near) || []).some((e) => e.trailId === keepVia.trailId));
+          const rerouted = keepVia
+            ? computeRoute(curRoute.destinationNodeId, curRoute.destinationLabel, near || null, keepVia, onForced)
+            : computeRoute(curRoute.destinationNodeId, curRoute.destinationLabel, near || null);
           if (rerouted) startNavigationRoute(rerouted, Boolean(simTimer));
           else showToast('No alternate open route found');
           pushState();
@@ -2081,6 +2504,7 @@
         if (appState.activeNav && appState.activeNav.currentStep) {
           const step = appState.activeNav.currentStep;
           const curRoute = appState.activeNav._rawRoute || appState.activeNav.route;
+          const keepVia = curRoute.viaStop && appState.activeNav._viaPassed === false ? curRoute.viaStop : null;
           const isLift = Boolean(step.liftId);
           let key = step.statusKey || (isLift ? step.liftId : '');
           if (!key && step.edgeIds && step.edgeIds.length > 0) {
@@ -2094,7 +2518,11 @@
             storeMap[key] = { isOpen: false, setAtEpochMs: Date.now() };
             saveStored(isLift ? 'manualLifts' : 'manualTrails', storeMap);
             setUndo('mark_closed', `${step.title} marked closed`, 'Undo');
-            const rerouted = computeRoute(curRoute.destinationNodeId, curRoute.destinationLabel);
+            const near = appState.gpsFix ? nearestNodeId(appState.gpsFix.lat, appState.gpsFix.lon, 500) : null;
+            const onForced = Boolean(keepVia && keepVia.trailId && near && (outgoing.get(near) || []).some((e) => e.trailId === keepVia.trailId));
+            const rerouted = keepVia
+              ? computeRoute(curRoute.destinationNodeId, curRoute.destinationLabel, near || null, keepVia, onForced)
+              : computeRoute(curRoute.destinationNodeId, curRoute.destinationLabel, near || null);
             if (rerouted) startNavigationRoute(rerouted, Boolean(simTimer));
             else showToast('Marked closed — no alternate open route');
             pushState();
@@ -2139,14 +2567,10 @@
         if (appState.inspectedFeature) {
           appState.inspectedFeature = buildInspectedFeature(appState.inspectedFeature.kind, appState.inspectedFeature.id);
         }
-        if (appState.previewRoute) {
+        if (appState.previewRoute || appState.previewTarget) {
           const keepSel = appState.prefs.priority === prevPriority;
-          if (!computePreviewAlternatives(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel, null, keepSel)) {
-            appState.previewRoute = null;
-            appState.previewAlternates = [];
-            appState.selectedAltIdx = 0;
-            showToast('No open route matches current filters');
-          }
+          const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+          computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, tgt.overrideStartId || null, keepSel, tgt.viaStop || null);
         }
         pushState();
         break;
@@ -2160,8 +2584,9 @@
           if (appState.inspectedFeature && appState.inspectedFeature.statusKey === msg.statusKey) {
             appState.inspectedFeature = buildInspectedFeature(appState.inspectedFeature.kind, appState.inspectedFeature.id);
           }
-          if (appState.previewRoute) {
-            computePreviewAlternatives(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel);
+          if (appState.previewRoute || appState.previewTarget) {
+            const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+            computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, tgt.overrideStartId || null, true, tgt.viaStop || null);
           }
           pushState();
         }
@@ -2175,8 +2600,9 @@
           if (appState.inspectedFeature && appState.inspectedFeature.statusKey === msg.statusKey) {
             appState.inspectedFeature = buildInspectedFeature(appState.inspectedFeature.kind, appState.inspectedFeature.id);
           }
-          if (appState.previewRoute) {
-            computePreviewAlternatives(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel);
+          if (appState.previewRoute || appState.previewTarget) {
+            const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+            computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, tgt.overrideStartId || null, true, tgt.viaStop || null);
           }
           pushState();
         }
@@ -2186,8 +2612,9 @@
         manualTrails = {};
         saveStored('manualLifts', manualLifts);
         saveStored('manualTrails', manualTrails);
-        if (appState.previewRoute) {
-          computePreviewAlternatives(appState.previewRoute.destinationNodeId, appState.previewRoute.destinationLabel);
+        if (appState.previewRoute || appState.previewTarget) {
+          const tgt = appState.previewTarget || { destNodeId: appState.previewRoute.destinationNodeId, destLabel: appState.previewRoute.destinationLabel, viaStop: appState.previewRoute.viaStop || null };
+          computePreviewAlternatives(tgt.destNodeId, tgt.destLabel, tgt.overrideStartId || null, true, tgt.viaStop || null);
         }
         showToast('Manual overrides cleared');
         pushState();
@@ -2298,6 +2725,22 @@
     if (ev.key === 'Escape' && window.SkiNavUI && typeof window.SkiNavUI.handleBack === 'function') {
       const res = window.SkiNavUI.handleBack();
       if (res === 'consumed') ev.preventDefault();
+    }
+  });
+
+  // Auto-start foreground geolocation if permission was already granted; pause when hidden & idle
+  if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+    navigator.permissions.query({ name: 'geolocation' }).then((status) => {
+      if (status && status.state === 'granted' && document.visibilityState === 'visible') {
+        ensureGeoWatch(true);
+      }
+    }).catch(() => {});
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (!appState.activeNav) stopGeoWatch();
+    } else if (appState.hasLocationPermission) {
+      ensureGeoWatch(true);
     }
   });
 

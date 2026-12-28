@@ -67,4 +67,50 @@ class StatusMergerTest {
         val nextDay = StatusMerger.merge("America/Los_Angeles", snap, manualLifts, emptyMap(), dec26Morning)
         assertTrue(nextDay.activeManualLiftOverrides.isEmpty())
     }
+
+    @Test
+    fun parsesTrailReasonsOnHoldDelayedAndClearsReasonsOnManualOverride() {
+        val json = """
+            {
+              "schemaVersion": 1,
+              "resortId": "bear-valley",
+              "source": "icecoast",
+              "fetchedAt": "2026-12-25T19:00:00Z",
+              "observedAt": "2026-12-25T19:00:00Z",
+              "lifts": {
+                "grizzly": { "status": "on_hold", "reason": "High winds" },
+                "koala": { "status": "delayed", "reason": "De-icing" }
+              },
+              "trails": {
+                "bronco": { "status": "on_hold", "groomed": false, "reason": "Avalanche control" },
+                "rodeo": { "status": "delayed", "groomed": true, "reason": "Park grooming" }
+              }
+            }
+        """.trimIndent()
+        val snap = StatusMerger.parseWorkerStatusJson(json)
+        val merged = StatusMerger.merge("America/Los_Angeles", snap, emptyMap(), emptyMap(), dec25Noon)
+        assertFalse(merged.isLiftOpen("grizzly"))
+        assertTrue(merged.isLiftOpen("koala"))
+        assertEquals("High winds", merged.liftReasons["grizzly"])
+        assertEquals(OperatingStatus.ON_HOLD, merged.lifts["grizzly"])
+        assertEquals(OperatingStatus.DELAYED, merged.lifts["koala"])
+
+        assertFalse(merged.isTrailOpen("bronco"))
+        assertTrue(merged.isTrailOpen("rodeo"))
+        assertEquals("Avalanche control", merged.trailReasons["bronco"])
+        assertEquals(OperatingStatus.ON_HOLD, merged.trails["bronco"])
+        assertEquals(OperatingStatus.DELAYED, merged.trails["rodeo"])
+
+        val overridden = StatusMerger.merge(
+            "America/Los_Angeles",
+            snap,
+            mapOf("grizzly" to ManualOverride(isOpen = true, setAtEpochMs = dec25Morning)),
+            mapOf("bronco" to ManualOverride(isOpen = true, setAtEpochMs = dec25Morning)),
+            dec25Noon,
+        )
+        assertTrue(overridden.isLiftOpen("grizzly"))
+        assertNull(overridden.liftReasons["grizzly"])
+        assertTrue(overridden.isTrailOpen("bronco"))
+        assertNull(overridden.trailReasons["bronco"])
+    }
 }

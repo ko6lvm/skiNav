@@ -21,6 +21,11 @@ const {
   buildTrailProfile,
   buildRouteProfile,
   lookupProfileSample,
+  routeAlongToXPct,
+  buildNavProgressStrip,
+  interpolateCoordsAtFrac,
+  interpolateRouteCoordsAtDist,
+  computeArrivalSuggestions,
 } = require(
   path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'map', 'ui.js'),
 );
@@ -311,4 +316,86 @@ test('buildRouteProfile renders per-leg gradients, red dashed lift riser, Lift l
   const routeGrade = buildRouteProfile(legs, 'grade');
   assert.ok(routeGrade.model && routeGrade.model.mode === 'grade');
   assert.ok(routeGrade.html.includes('var(--lift-red)'));
+});
+
+test('buildNavProgressStrip and routeAlongToXPct map route distance monotonically', () => {
+  const legs = [
+    {
+      kind: 'lift',
+      name: 'Polar Express',
+      startEleM: 2296,
+      endEleM: 2585,
+      distanceM: 1000,
+      elevationsM: [2296, 2585],
+      gradesDeg: [],
+      sampleDistM: [0, 1000],
+    },
+    {
+      kind: 'ski',
+      name: 'West World',
+      startEleM: 2585,
+      endEleM: 2380,
+      distanceM: 600,
+      elevationsM: [2585, 2520, 2450, 2380],
+      gradesDeg: [12, 16, 14],
+      sampleDistM: [0, 100, 350, 600],
+    },
+  ];
+  const strip = buildNavProgressStrip(legs);
+  assert.ok(strip.model && strip.svgHtml.includes('sn-nav-progress-svg'));
+  assert.equal(routeAlongToXPct(strip.model, 0), 0);
+  const pLiftMid = routeAlongToXPct(strip.model, 500);
+  const pLiftEnd = routeAlongToXPct(strip.model, 1000);
+  const pSki1 = routeAlongToXPct(strip.model, 1100);
+  const pSki2 = routeAlongToXPct(strip.model, 1350);
+  const pEnd = routeAlongToXPct(strip.model, 1600);
+  assert.ok(pLiftMid > 0 && pLiftMid < pLiftEnd);
+  assert.ok(pLiftEnd < pSki1 && pSki1 < pSki2 && pSki2 < pEnd);
+  assert.equal(Math.round(pEnd * 10) / 10, 100);
+});
+
+test('interpolateCoordsAtFrac and interpolateRouteCoordsAtDist interpolate start, mid, and end', () => {
+  const coords = [
+    [-120.050, 38.490],
+    [-120.048, 38.490],
+    [-120.046, 38.490],
+  ];
+  const start = interpolateCoordsAtFrac(coords, 0);
+  const mid = interpolateCoordsAtFrac(coords, 0.5);
+  const end = interpolateCoordsAtFrac(coords, 1);
+  assert.deepEqual(start, coords[0]);
+  assert.ok(Math.abs(mid[0] - coords[1][0]) < 1e-6 && Math.abs(mid[1] - coords[1][1]) < 1e-6);
+  assert.deepEqual(end, coords[2]);
+
+  const routeGeo = {
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', geometry: { type: 'LineString', coordinates: [coords[0], coords[1]] } },
+      { type: 'Feature', geometry: { type: 'LineString', coordinates: [coords[1], coords[2]] } },
+    ],
+  };
+  assert.deepEqual(interpolateRouteCoordsAtDist(routeGeo, 0), coords[0]);
+  const midRoute = interpolateRouteCoordsAtDist(routeGeo, 174);
+  assert.ok(midRoute && midRoute[0] > coords[0][0] && midRoute[0] < coords[2][0]);
+  assert.deepEqual(interpolateRouteCoordsAtDist(routeGeo, 10000), coords[2]);
+});
+
+test('computeArrivalSuggestions prioritizes groomed open trails within 220m and toggles Day Lodge', () => {
+  const items = [
+    { kind: 'trail', id: 'near-ungroomed', name: 'Near Ungroomed', difficulty: 'blue', statusKey: 'near-ungroomed', lat: 38.4901, lon: -120.0500, routeNodeId: 'n1', bottomNodeId: 'b1' },
+    { kind: 'trail', id: 'near-groomed', name: 'Near Groomed', difficulty: 'blue', statusKey: 'near-groomed', lat: 38.4908, lon: -120.0500, routeNodeId: 'n2', bottomNodeId: 'b2' },
+    { kind: 'trail', id: 'closed-run', name: 'Closed Run', difficulty: 'blue', statusKey: 'closed-run', lat: 38.4900, lon: -120.0501, routeNodeId: 'n3', bottomNodeId: 'b3' },
+    { kind: 'trail', id: 'too-hard', name: 'Too Hard', difficulty: 'black', statusKey: 'too-hard', lat: 38.4900, lon: -120.0501, routeNodeId: 'n4', bottomNodeId: 'b4' },
+    { kind: 'trail', id: 'too-far', name: 'Too Far', difficulty: 'green', statusKey: 'too-far', lat: 38.4950, lon: -120.0500, routeNodeId: 'n5', bottomNodeId: 'b5' },
+  ];
+  const st = { closedTrailKeys: ['closed-run'], groomedTrailKeys: ['near-groomed'] };
+  const prefs = { maxDifficulty: 'blue' };
+
+  const away = computeArrivalSuggestions(items, { destinationNodeId: 'lift:polar-express:top', lat: 38.4900, lon: -120.0500 }, st, prefs, 'poi:day-lodge');
+  assert.deepEqual(away.map((x) => x.id), ['near-groomed', 'near-ungroomed', 'poi:day-lodge']);
+  assert.equal(away[2].name, 'Back to Day Lodge');
+
+  const atLodge = computeArrivalSuggestions(items, { destinationNodeId: 'poi:day-lodge', lat: 38.4900, lon: -120.0500 }, st, prefs, 'poi:day-lodge');
+  assert.deepEqual(atLodge.map((x) => x.id), ['near-groomed', 'near-ungroomed']);
+  assert.ok(atLodge.every((x) => x.id !== 'poi:day-lodge'));
 });

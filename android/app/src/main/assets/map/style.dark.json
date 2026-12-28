@@ -60,13 +60,17 @@
       "type": "geojson",
       "data": "/assets/packs/bear-valley/map/trails.geojson"
     },
-    "parks": {
+    "trail-slope": {
       "type": "geojson",
-      "data": "/assets/packs/bear-valley/map/parks.geojson"
+      "data": "/assets/packs/bear-valley/map/trail_slope.geojson"
     },
     "lifts": {
       "type": "geojson",
       "data": "/assets/packs/bear-valley/map/lifts.geojson"
+    },
+    "parks": {
+      "type": "geojson",
+      "data": "/assets/packs/bear-valley/map/parks.geojson"
     },
     "pois": {
       "type": "geojson",
@@ -93,14 +97,21 @@
         "features": []
       }
     },
-    "gps-src": {
+    "selection-src": {
       "type": "geojson",
       "data": {
         "type": "FeatureCollection",
         "features": []
       }
     },
-    "selection-src": {
+    "scrub-src": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": []
+      }
+    },
+    "gps-src": {
       "type": "geojson",
       "data": {
         "type": "FeatureCollection",
@@ -864,6 +875,58 @@
       }
     },
     {
+      "id": "trails-groomed-casing",
+      "type": "line",
+      "source": "trails",
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "get",
+            "isGroomedToday"
+          ],
+          true
+        ],
+        [
+          "==",
+          [
+            "get",
+            "isClosed"
+          ],
+          false
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "none"
+      },
+      "paint": {
+        "line-color": "#FFFFFF",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.6,
+          5.6,
+          14.5,
+          8.2,
+          17,
+          11.2
+        ],
+        "line-dasharray": [
+          1.8,
+          1.4
+        ],
+        "line-opacity": 0.88
+      }
+    },
+    {
       "id": "trails-main-line",
       "type": "line",
       "source": "trails",
@@ -934,6 +997,123 @@
             false
           ],
           0.42,
+          0.98
+        ]
+      }
+    },
+    {
+      "id": "trails-slope-casing",
+      "type": "line",
+      "source": "trail-slope",
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "none"
+      },
+      "paint": {
+        "line-color": "#0B0B0C",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.6,
+          3.0,
+          14.5,
+          4.6,
+          17,
+          6.8
+        ],
+        "line-opacity": [
+          "case",
+          [
+            "boolean",
+            [
+              "get",
+              "isClosed"
+            ],
+            false
+          ],
+          0.25,
+          0.92
+        ]
+      }
+    },
+    {
+      "id": "trails-slope-line",
+      "type": "line",
+      "source": "trail-slope",
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "none"
+      },
+      "paint": {
+        "line-color": [
+          "case",
+          [
+            "boolean",
+            [
+              "get",
+              "isClosed"
+            ],
+            false
+          ],
+          "#64748B",
+          [
+            "interpolate",
+            [
+              "linear"
+            ],
+            [
+              "get",
+              "deg"
+            ],
+            0,
+            "#3b82f6",
+            4,
+            "#06b6d4",
+            10,
+            "#22c55e",
+            17,
+            "#eab308",
+            24,
+            "#f97316",
+            32,
+            "#ef4444",
+            40,
+            "#d946ef"
+          ]
+        ],
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12.6,
+          1.9,
+          14.5,
+          2.9,
+          17,
+          4.4
+        ],
+        "line-opacity": [
+          "case",
+          [
+            "boolean",
+            [
+              "get",
+              "isClosed"
+            ],
+            false
+          ],
+          0.4,
           0.98
         ]
       }
@@ -1501,6 +1681,41 @@
       }
     },
     {
+      "id": "scrub-halo",
+      "type": "circle",
+      "source": "scrub-src",
+      "paint": {
+        "circle-radius": 13,
+        "circle-color": [
+          "coalesce",
+          [
+            "get",
+            "color"
+          ],
+          "#22D3EE"
+        ],
+        "circle-opacity": 0.28
+      }
+    },
+    {
+      "id": "scrub-pin",
+      "type": "circle",
+      "source": "scrub-src",
+      "paint": {
+        "circle-radius": 6.5,
+        "circle-color": [
+          "coalesce",
+          [
+            "get",
+            "color"
+          ],
+          "#22D3EE"
+        ],
+        "circle-stroke-color": "#FFFFFF",
+        "circle-stroke-width": 2.4
+      }
+    },
+    {
       "id": "zone-labels",
       "type": "symbol",
       "source": "context",
@@ -1937,14 +2152,34 @@
       }
     },
     {
+      "id": "gps-accuracy-halo",
+      "type": "circle",
+      "source": "gps-src",
+      "paint": {
+        "circle-radius": 17,
+        "circle-color": "#22D3EE",
+        "circle-opacity": 0.22
+      }
+    },
+    {
+      "id": "gps-outer-ring",
+      "type": "circle",
+      "source": "gps-src",
+      "paint": {
+        "circle-radius": 10.5,
+        "circle-color": "#FFFFFF",
+        "circle-stroke-color": "#0B0B0C",
+        "circle-stroke-width": 1.5
+      }
+    },
+    {
       "id": "gps-layer",
       "type": "circle",
       "source": "gps-src",
       "paint": {
-        "circle-radius": 8.0,
-        "circle-color": "#A78BFA",
-        "circle-stroke-color": "#0B0B0C",
-        "circle-stroke-width": 3.0
+        "circle-radius": 7.0,
+        "circle-color": "#22D3EE",
+        "circle-stroke-width": 0
       }
     }
   ]

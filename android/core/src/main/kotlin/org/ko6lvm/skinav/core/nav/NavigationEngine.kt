@@ -11,6 +11,8 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class GpsFix(
     val lat: Double,
@@ -55,6 +57,8 @@ data class NavUpdate(
     val nextStep: NavStep?,
     val distanceToNextStepM: Double,
     val remainingDistanceM: Double = 0.0,
+    val alongRouteM: Double = 0.0,
+    val viaPassed: Boolean = true,
     val remainingDurationSec: Double,
     val activeLiftId: String?,
     val liftEtaSec: Double?,
@@ -114,6 +118,11 @@ class NavigationEngine(
     private var lastEleFix: GpsFix? = null
     private var uphillStreak: Int = 0
     private var activeLiftId: String? = null
+    private var lastMatchedEdgePos: Int = 0
+    private var viaPassed: Boolean = true
+    private var routeEdgeStarts: List<Double> = emptyList()
+    private var edgePosToStepIdx: IntArray = IntArray(0)
+    private var viaGateEdgePos: Int = -1
 
     fun start(route: SkiRoute, nowMs: Long) {
         activeRoute = route
@@ -125,7 +134,40 @@ class NavigationEngine(
         lastEleFix = null
         uphillStreak = 0
         activeLiftId = null
+        lastMatchedEdgePos = 0
+        viaPassed = (route.viaStop == null)
+        indexRouteEdges(route)
     }
+
+    private fun indexRouteEdges(route: SkiRoute) {
+        val starts = ArrayList<Double>(route.edgeIds.size)
+        val edgeToStep = HashMap<String, Int>()
+        for (s in route.steps) {
+            for (eid in s.edgeIds) {
+                edgeToStep.putIfAbsent(eid, s.stepIndex)
+            }
+        }
+        val posSteps = IntArray(route.edgeIds.size)
+        var cum = 0.0
+        var curStep = 0
+        for ((pos, eid) in route.edgeIds.withIndex()) {
+            starts.add(cum)
+            val mapped = edgeToStep[eid]
+            if (mapped != null) curStep = mapped
+            posSteps[pos] = curStep.coerceIn(0, (route.steps.size - 1).coerceAtLeast(0))
+            cum += graph.edgesById[eid]?.lengthM ?: 0.0
+        }
+        routeEdgeStarts = starts
+        edgePosToStepIdx = posSteps
+        val via = route.viaStop
+        viaGateEdgePos = when {
+            via == null -> -1
+            via.trailId != null -> route.edgeIds.indexOfLast { graph.edgesById[it]?.trailId == via.trailId }
+            else -> route.edgeIds.indexOfFirst { graph.edgesById[it]?.to == via.nodeId }
+        }
+    }
+
+    fun isViaPassed(): Boolean = viaPassed
 
     fun stop(): SkiRoute? {
         val r = activeRoute
@@ -144,10 +186,46 @@ class NavigationEngine(
         var route = activeRoute ?: return null
         val destPt = graph.nodes[route.destinationNodeId]?.point ?: return null
 
-        // 1. Check arrival at destination
+        // 1. Smart chairlift detection (aligned with lift corridor + sustained uphill)
+        val detectedLift = detectLiftRide(fix)
+        activeLiftId = detectedLift?.first
+
+        // 2. Windowed step/edge matching (prevents looping routes jumping to the end)
+        val effectiveCorridor = routeCorridorM + fix.accuracyM.coerceAtMost(20f)
+        val match = matchAlongRoute(fix.point, route, currentStepIdx, lastMatchedEdgePos, effectiveCorridor)
         val distToDest = GeoMath.haversineM(fix.point, destPt)
-        if (distToDest <= arrivalRadiusM) {
-            val via = route.steps
+
+        // Update viaPassed tracking before arrival check
+        val via = route.viaStop
+        if (via != null && !viaPassed) {
+            val matchedEdge = route.edgeIds.getOrNull(match.edgePos)?.let { graph.edgesById[it] }
+            if (via.trailId != null) {
+                val trailBottom = graph.trails[via.trailId]?.bottomNodeId
+                val lastTrailEdgePos = route.edgeIds.indexOfLast { graph.edgesById[it]?.trailId == via.trailId }
+                if ((lastTrailEdgePos >= 0 && match.edgePos > lastTrailEdgePos) ||
+                    (matchedEdge != null && trailBottom != null && matchedEdge.to == trailBottom && match.edgeAlongM >= matchedEdge.lengthM - 25.0) ||
+                    (trailBottom != null && graph.nodes[trailBottom]?.point?.let { GeoMath.haversineM(fix.point, it) <= arrivalRadiusM } == true && match.edgePos >= lastTrailEdgePos)
+                ) {
+                    viaPassed = true
+                }
+            } else {
+                val viaEdgeIdx = route.edgeIds.indexOfFirst { graph.edgesById[it]?.to == via.nodeId }
+                val viaNodePt = graph.nodes[via.nodeId]?.point
+                if ((viaEdgeIdx >= 0 && match.edgePos > viaEdgeIdx) ||
+                    (viaNodePt != null && GeoMath.haversineM(fix.point, viaNodePt) <= arrivalRadiusM && (viaEdgeIdx < 0 || match.edgePos >= viaEdgeIdx))
+                ) {
+                    viaPassed = true
+                }
+            }
+        }
+
+        // 3. Progress-gated arrival check (fixes immediate ARRIVED on looping / "Ski run" routes)
+        val progressReady = (route.totalDistanceM <= 80.0) ||
+            (match.alongRouteM >= route.totalDistanceM - 60.0) ||
+            (match.stepIdx >= route.steps.lastIndex - 1 && route.steps.lastIndex >= 1)
+        val viaReady = (via == null) || viaPassed || (route.totalDistanceM <= 80.0)
+        if (distToDest <= arrivalRadiusM && progressReady && viaReady) {
+            val viaSummary = route.steps
                 .filter { it.action != NavAction.ARRIVE }
                 .mapNotNull { it.title.removePrefix("Board ").removePrefix("Ski down ").removePrefix("Exit lift onto ").removePrefix("Turn left onto ").removePrefix("Turn right onto ").removePrefix("Bear left onto ").removePrefix("Bear right onto ").removePrefix("Continue on ").takeIf(String::isNotBlank) }
                 .distinct()
@@ -157,7 +235,7 @@ class NavigationEngine(
                 id = "${route.destinationNodeId}:${fix.timestampMs}",
                 startLabel = route.startLabel,
                 destinationLabel = route.destinationLabel,
-                viaSummary = via,
+                viaSummary = viaSummary,
                 startedAtMs = startedAtMs,
                 endedAtMs = fix.timestampMs,
                 completed = true,
@@ -173,6 +251,8 @@ class NavigationEngine(
                 nextStep = null,
                 distanceToNextStepM = 0.0,
                 remainingDistanceM = 0.0,
+                alongRouteM = route.totalDistanceM,
+                viaPassed = true,
                 remainingDurationSec = 0.0,
                 activeLiftId = null,
                 liftEtaSec = null,
@@ -183,13 +263,7 @@ class NavigationEngine(
             )
         }
 
-        // 2. Smart chairlift detection (aligned with lift corridor + sustained uphill)
-        val detectedLift = detectLiftRide(fix)
-        activeLiftId = detectedLift?.first
-
-        // 3. Match GPS fix to current route polyline
-        val proj = GeoMath.projectToPolyline(fix.point, route.polyline)
-        val effectiveCorridor = routeCorridorM + fix.accuracyM.coerceAtMost(20f)
+        // 4. Off-route detection + via-aware reroute
         var didReroute = false
         var voiceCue: VoiceCue? = null
         var motionState = when {
@@ -198,29 +272,51 @@ class NavigationEngine(
             else -> NavMotionState.SKIING
         }
 
-        if (proj.distanceM > effectiveCorridor && detectedLift == null) {
+        var activeMatch = match
+        if (match.distanceM > effectiveCorridor && detectedLift == null) {
             val since = offRouteSinceMs ?: fix.timestampMs.also { offRouteSinceMs = it }
             if (fix.timestampMs - since >= rerouteAfterOffRouteMs) {
                 val nearest = graph.nearestNode(fix.lat, fix.lon, maxDistanceM = 250.0)?.first
                 if (nearest != null) {
-                    val rerouted = SkiRouter.findRoute(
-                        graph = graph,
-                        startNodeId = nearest.id,
-                        destinationNodeId = route.destinationNodeId,
-                        prefs = prefs,
-                        status = status,
-                        nowEpochMs = fix.timestampMs,
-                        startLabelOverride = "Current location",
-                        destinationLabelOverride = route.destinationLabel,
-                    )
+                    val rerouted = if (via != null && !viaPassed) {
+                        val onForcedTrail = via.trailId != null &&
+                            graph.outgoing[nearest.id].orEmpty().any { it.trailId == via.trailId }
+                        SkiRouter.findRouteWithVia(
+                            graph = graph,
+                            startNodeId = nearest.id,
+                            viaStop = via,
+                            destinationNodeId = route.destinationNodeId,
+                            prefs = prefs,
+                            status = status,
+                            nowEpochMs = fix.timestampMs,
+                            startLabelOverride = "Current location",
+                            destinationLabelOverride = route.destinationLabel,
+                            startOnForcedTrail = onForcedTrail,
+                        )
+                    } else {
+                        SkiRouter.findRoute(
+                            graph = graph,
+                            startNodeId = nearest.id,
+                            destinationNodeId = route.destinationNodeId,
+                            prefs = prefs,
+                            status = status,
+                            nowEpochMs = fix.timestampMs,
+                            startLabelOverride = "Current location",
+                            destinationLabelOverride = route.destinationLabel,
+                        )
+                    }
                     if (rerouted != null) {
                         route = rerouted
                         activeRoute = rerouted
                         currentStepIdx = 0
+                        lastMatchedEdgePos = 0
+                        indexRouteEdges(rerouted)
+                        if (rerouted.viaStop == null) viaPassed = true
                         rerouteCount += 1
                         offRouteSinceMs = null
                         didReroute = true
                         voiceCue = VoiceCue("Rerouting", isRerouteChime = true)
+                        activeMatch = matchAlongRoute(fix.point, rerouted, 0, 0, effectiveCorridor)
                     }
                 }
             } else {
@@ -230,8 +326,9 @@ class NavigationEngine(
             offRouteSinceMs = null
         }
 
-        // 4. Advance active step cleanly along route
-        currentStepIdx = resolveStepIndex(fix.point, route, currentStepIdx)
+        // 5. Advance active step & compute monotonic remaining distance/ETA
+        currentStepIdx = activeMatch.stepIdx
+        lastMatchedEdgePos = activeMatch.edgePos
         val curStep = route.steps[currentStepIdx.coerceIn(0, route.steps.lastIndex)]
         val nextStep = route.steps.getOrNull(currentStepIdx + 1)
         val distToNext = if (nextStep != null) {
@@ -239,16 +336,12 @@ class NavigationEngine(
         } else {
             distToDest
         }
-        val activeProj = if (didReroute) GeoMath.projectToPolyline(fix.point, route.polyline) else proj
-        val remainingDist = if (activeProj.totalLengthM > 0.0) {
-            max(0.0, activeProj.totalLengthM - activeProj.alongM)
-        } else {
-            route.totalDistanceM
-        }
+        val clampedAlong = activeMatch.alongRouteM.coerceIn(0.0, route.totalDistanceM)
+        val remainingDist = max(0.0, route.totalDistanceM - clampedAlong)
         val curStepRemainingSec = remainingDurationForStep(fix.point, curStep, distToNext)
         val remainingSec = curStepRemainingSec + route.steps.drop(currentStepIdx + 1).sumOf { it.durationSec }
 
-        // 5. Optional concise cue generation (~100m pre-alert or lift transition)
+        // 6. Optional concise cue generation (~150-400 ft pre-alert or lift transition)
         if (voiceCue == null && nextStep != null) {
             val preKey = "pre:${nextStep.stepIndex}:${nextStep.title}"
             if (motionState == NavMotionState.RIDING_LIFT && lastAnnouncedKey != "lift:${detectedLift?.first}") {
@@ -257,7 +350,8 @@ class NavigationEngine(
                 voiceCue = VoiceCue("Riding ${detectedLift?.second}. Next: $unloadHint")
             } else if (motionState == NavMotionState.SKIING && distToNext in 40.0..120.0 && lastAnnouncedKey != preKey) {
                 lastAnnouncedKey = preKey
-                voiceCue = VoiceCue("In ${distToNext.toInt()} meters, ${nextStep.title}")
+                val feet50 = ((distToNext * 3.28084 / 50.0).roundToInt() * 50).coerceAtLeast(50)
+                voiceCue = VoiceCue("In $feet50 feet, ${nextStep.title}")
             }
         }
 
@@ -269,6 +363,8 @@ class NavigationEngine(
             nextStep = nextStep,
             distanceToNextStepM = distToNext,
             remainingDistanceM = remainingDist,
+            alongRouteM = clampedAlong,
+            viaPassed = viaPassed,
             remainingDurationSec = remainingSec,
             activeLiftId = detectedLift?.first,
             liftEtaSec = liftEtaSec,
@@ -349,21 +445,70 @@ class NavigationEngine(
         return step.durationSec * fraction
     }
 
-    private fun resolveStepIndex(point: LatLon, route: SkiRoute, minIdx: Int): Int {
-        var bestIdx = minIdx.coerceIn(0, route.steps.lastIndex)
-        var bestDist = Double.POSITIVE_INFINITY
-        for (i in bestIdx until route.steps.size) {
-            val step = route.steps[i]
-            if (step.edgeIds.isEmpty()) continue
-            for (eid in step.edgeIds) {
-                val edge = graph.edgesById[eid] ?: continue
-                val d = GeoMath.projectToPolyline(point, edge.coords).distanceM
-                if (d < bestDist) {
-                    bestDist = d
-                    bestIdx = i
-                }
+    private data class RouteMatch(
+        val stepIdx: Int,
+        val edgePos: Int,
+        val edgeAlongM: Double,
+        val alongRouteM: Double,
+        val distanceM: Double,
+    )
+
+    private fun matchAlongRoute(
+        point: LatLon,
+        route: SkiRoute,
+        minStepIdx: Int,
+        minEdgePos: Int,
+        corridorM: Double,
+    ): RouteMatch {
+        if (route.edgeIds.isEmpty()) {
+            return RouteMatch(minStepIdx.coerceIn(0, route.steps.lastIndex), 0, 0.0, 0.0, 0.0)
+        }
+        val startStep = minStepIdx.coerceIn(0, route.steps.lastIndex)
+        val winEndStep = min(route.steps.lastIndex, startStep + 1)
+        val safeMinPos = minEdgePos.coerceIn(0, route.edgeIds.lastIndex)
+        val maxSearchPos = if (!viaPassed && viaGateEdgePos >= safeMinPos) {
+            viaGateEdgePos.coerceAtMost(route.edgeIds.lastIndex)
+        } else {
+            route.edgeIds.lastIndex
+        }
+
+        var winEndPos = safeMinPos
+        for (pos in safeMinPos..maxSearchPos) {
+            val sIdx = edgePosToStepIdx.getOrElse(pos) { startStep }
+            if (sIdx <= winEndStep) {
+                winEndPos = pos
+            } else {
+                break
             }
         }
-        return bestIdx
+
+        fun scanPositions(fromPos: Int, toPos: Int): RouteMatch? {
+            if (fromPos > toPos) return null
+            var best: RouteMatch? = null
+            for (pos in fromPos..toPos) {
+                val eid = route.edgeIds[pos]
+                val edge = graph.edgesById[eid] ?: continue
+                val p = GeoMath.projectToPolyline(point, edge.coords)
+                val alongEdge = p.alongM.coerceIn(0.0, edge.lengthM)
+                val alongTotal = (routeEdgeStarts.getOrNull(pos) ?: 0.0) + alongEdge
+                val sIdx = edgePosToStepIdx.getOrElse(pos) { startStep }
+                if (best == null || p.distanceM < best.distanceM) {
+                    best = RouteMatch(sIdx, pos, alongEdge, alongTotal, p.distanceM)
+                }
+            }
+            return best
+        }
+
+        val winMatch = scanPositions(safeMinPos, winEndPos)
+        if (winMatch != null && winMatch.distanceM <= corridorM) {
+            return winMatch
+        }
+        if (winEndPos < maxSearchPos) {
+            val restMatch = scanPositions(winEndPos + 1, maxSearchPos)
+            if (restMatch != null && (winMatch == null || restMatch.distanceM + 5.0 < winMatch.distanceM)) {
+                return restMatch
+            }
+        }
+        return winMatch ?: RouteMatch(startStep, safeMinPos, 0.0, routeEdgeStarts.getOrNull(safeMinPos) ?: 0.0, Double.POSITIVE_INFINITY)
     }
 }

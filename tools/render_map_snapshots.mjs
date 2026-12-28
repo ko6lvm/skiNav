@@ -305,15 +305,22 @@ async function main() {
     if (!info1 || !info1.terrainActive) {
       throw new Error(`Expected terrainActive=true in 3D Dusk, got: ${JSON.stringify(info1)}`);
     }
+    if (info1.gpsColor !== '#22D3EE') {
+      throw new Error(`Expected Dusk gps-layer circle-color #22D3EE, got: ${info1.gpsColor}`);
+    }
     await page.screenshot({ path: path.join(outDir, '01-launch-3d-dusk.png'), timeout: 60000 });
     console.log('Saved 01-launch-3d-dusk.png', JSON.stringify(info1));
 
     // 2. Launch 3D Day (also verify status persists across setTheme reload)
-    await page.evaluate(async () => {
+    const info2 = await page.evaluate(async () => {
       window.SkiNavMap.setStatus(['marmot'], ['grizzly'], false);
       await window.SkiNavMap.setTheme('light');
       await window.SkiNavMap.waitIdle();
+      return window.SkiNavMap.getDebugInfo();
     });
+    if (!info2 || info2.gpsColor !== '#0891B2') {
+      throw new Error(`Expected Day gps-layer circle-color #0891B2, got: ${info2 && info2.gpsColor}`);
+    }
     await page.waitForTimeout(350);
     await page.screenshot({ path: path.join(outDir, '02-launch-3d-day.png'), timeout: 60000 });
     console.log('Saved 02-launch-3d-day.png');
@@ -656,21 +663,49 @@ async function main() {
         return r.width > 0 && r.height > 0;
       };
       const sub = document.querySelector('.sn-nav-eta-sub');
+      const strip = document.querySelector('.sn-nav-progress-strip');
+      const recenter = document.querySelector('.sn-recenter-pill');
+      const bottom = document.querySelector('.sn-nav-bottom');
+      const recenterRect = recenter ? recenter.getBoundingClientRect() : null;
+      const bottomRect = bottom ? bottom.getBoundingClientRect() : null;
       return {
         maneuverOk: isVisibleBox(document.querySelector('.sn-maneuver-card')),
-        recenterOk: isVisibleBox(document.querySelector('.sn-recenter-pill')),
-        bottomOk: isVisibleBox(document.querySelector('.sn-nav-bottom')),
+        recenterOk: isVisibleBox(recenter),
+        bottomOk: isVisibleBox(bottom),
+        stripOk: isVisibleBox(strip),
+        recenterAboveBottom: Boolean(recenterRect && bottomRect && recenterRect.bottom <= bottomRect.top),
+        recenterBottom: recenterRect ? recenterRect.bottom : null,
+        bottomTop: bottomRect ? bottomRect.top : null,
         etaSub: sub ? sub.textContent.trim() : '',
       };
     });
-    if (!navCheck.maneuverOk || !navCheck.recenterOk || !navCheck.bottomOk) {
+    if (!navCheck.maneuverOk || !navCheck.recenterOk || !navCheck.bottomOk || !navCheck.stripOk) {
       throw new Error(`12-ui-active-nav-dusk: missing active nav chrome: ${JSON.stringify(navCheck)}`);
+    }
+    if (!navCheck.recenterAboveBottom) {
+      throw new Error(`12-ui-active-nav-dusk: recenter pill overlaps bottom bar: ${JSON.stringify(navCheck)}`);
     }
     if (!navCheck.etaSub.includes('Arrive') || !navCheck.etaSub.includes('lifts close')) {
       throw new Error(`12-ui-active-nav-dusk: missing closing-time ETA text: "${navCheck.etaSub}"`);
     }
     await page.screenshot({ path: path.join(outDir, '12-ui-active-nav-dusk.png'), timeout: 60000 });
     console.log('Saved 12-ui-active-nav-dusk.png');
+
+    // Verify Layers Map tab exposes the 3 Trail color buttons (Difficulty | Steepness | Groomed)
+    const trailColorCheck = await page.evaluate(() => {
+      window.SkiNavUI.openStateForTest('layers', { tab: 'map' });
+      const buttons = Array.from(document.querySelectorAll('[data-act="set-trail-color"]'));
+      return buttons.map((b) => b.textContent.trim());
+    });
+    if (
+      trailColorCheck.length !== 3 ||
+      !trailColorCheck.includes('Difficulty') ||
+      !trailColorCheck.includes('Steepness') ||
+      !trailColorCheck.includes('Groomed')
+    ) {
+      throw new Error(`Layers Map tab Trail color buttons invalid: ${JSON.stringify(trailColorCheck)}`);
+    }
+    console.log('Verified Layers Map tab Trail color buttons:', JSON.stringify(trailColorCheck));
 
     // 14. 3D pitched East view (13) — reproduces user screenshot orientation (no clipping)
     await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });

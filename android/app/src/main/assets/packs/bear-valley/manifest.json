@@ -46,6 +46,7 @@
     "graph": "graph.json",
     "contours": "map/contours.geojson",
     "trails": "map/trails.geojson",
+    "trailSlope": "map/trail_slope.geojson",
     "lifts": "map/lifts.geojson",
     "pois": "map/pois.geojson",
     "zones": "map/zones.geojson",

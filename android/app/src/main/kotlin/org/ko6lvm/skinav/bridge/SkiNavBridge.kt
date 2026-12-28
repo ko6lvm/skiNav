@@ -12,6 +12,7 @@ import org.ko6lvm.skinav.core.nav.NavClock
 import org.ko6lvm.skinav.core.routing.NavStep
 import org.ko6lvm.skinav.core.routing.RouteAlternativeSummary
 import org.ko6lvm.skinav.core.routing.RouteGeometry
+import org.ko6lvm.skinav.core.routing.RouteViaStop
 import org.ko6lvm.skinav.core.routing.SkiRoute
 import kotlin.math.roundToInt
 import org.ko6lvm.skinav.data.MapThemeMode
@@ -61,6 +62,7 @@ object SkiNavBridge {
                     .put("id", t.id)
                     .put("name", t.name)
                     .put("routeNodeId", t.topNodeId)
+                    .put("bottomNodeId", t.bottomNodeId)
                     .put("routeLabel", "Top of ${t.name}")
                     .put("lat", finite(topNode?.lat ?: 0.0))
                     .put("lon", finite(topNode?.lon ?: 0.0))
@@ -185,6 +187,18 @@ object SkiNavBridge {
         for ((k, v) in st.liftReasons) {
             liftReasonsObj.put(k, v)
         }
+        val trailReasonsObj = JSONObject()
+        for ((k, v) in st.trailReasons) {
+            trailReasonsObj.put(k, v)
+        }
+        val liftStatusesObj = JSONObject()
+        for ((k, v) in st.lifts) {
+            liftStatusesObj.put(k, v.wire)
+        }
+        val trailStatusesObj = JSONObject()
+        for ((k, v) in st.trails) {
+            trailStatusesObj.put(k, v.wire)
+        }
 
         val statusObj = JSONObject()
             .put("freshness", st.freshness.name)
@@ -197,6 +211,9 @@ object SkiNavBridge {
             .put("manualLiftKeys", JSONArray(st.activeManualLiftOverrides.toList()))
             .put("manualTrailKeys", JSONArray(st.activeManualTrailOverrides.toList()))
             .put("liftReasons", liftReasonsObj)
+            .put("trailReasons", trailReasonsObj)
+            .put("liftStatuses", liftStatusesObj)
+            .put("trailStatuses", trailStatusesObj)
             .put("workerUrl", state.workerUrl)
             .put("isRefreshing", state.isRefreshingStatus)
             .put("statusMessage", state.statusMessage ?: JSONObject.NULL)
@@ -230,6 +247,9 @@ object SkiNavBridge {
                 .put("statusKey", f.statusKey ?: JSONObject.NULL)
                 .put("isLift", f.isLift)
                 .put("isOpen", f.isOpen)
+                .put("operatingStatus", f.operatingStatus)
+                .put("reason", f.reason ?: JSONObject.NULL)
+                .put("bottomNodeId", f.bottomNodeId ?: JSONObject.NULL)
                 .put("isGroomed", f.isGroomed)
                 .put("difficulty", f.difficulty?.wire ?: JSONObject.NULL)
                 .put("badgeLabel", f.badgeLabel ?: JSONObject.NULL)
@@ -284,6 +304,8 @@ object SkiNavBridge {
                 .put("motionState", nav.motionState.name)
                 .put("distanceToNextStepM", finite(nav.distanceToNextStepM))
                 .put("remainingDistanceM", finite(nav.remainingDistanceM))
+                .put("alongRouteM", finite(nav.alongRouteM))
+                .put("viaPassed", nav.viaPassed)
                 .put("remainingDurationSec", finite(nav.remainingDurationSec))
                 .put("arrivalLocal", clock.arrivalLocal)
                 .put("closeTimeLocal", clock.closeTimeLocal)
@@ -345,7 +367,28 @@ object SkiNavBridge {
             JSONObject().put("message", msg)
         } ?: JSONObject.NULL
 
-        val customStartLabel = state.customStartNodeId?.let { graph.nodeLabel(it) } ?: "Auto (Day Lodge)"
+        val customStartLabel = state.customStartNodeId?.let { graph.nodeLabel(it) }
+            ?: state.previewTarget?.overrideStartId?.let { graph.nodeLabel(it) }
+            ?: if (hasFreshGps) "Current location" else "Auto (Day Lodge)"
+        val previewTargetObj = state.previewTarget?.let { tgt ->
+            val viaObj = tgt.viaStop?.let { v ->
+                JSONObject()
+                    .put("nodeId", v.nodeId)
+                    .put("label", v.label)
+                    .put("trailId", v.trailId ?: JSONObject.NULL)
+            } ?: JSONObject.NULL
+            JSONObject()
+                .put("destNodeId", tgt.destNodeId)
+                .put("destLabel", tgt.destLabel)
+                .put("viaStop", viaObj)
+        } ?: JSONObject.NULL
+        val arrivalObj = state.arrivalInfo?.let { arr ->
+            JSONObject()
+                .put("destinationNodeId", arr.destinationNodeId)
+                .put("destinationLabel", arr.destinationLabel)
+                .put("lat", finite(arr.lat))
+                .put("lon", finite(arr.lon))
+        } ?: JSONObject.NULL
 
         return JSONObject()
             .put("theme", if (isDark) "dark" else "light")
@@ -362,11 +405,14 @@ object SkiNavBridge {
             .put("customStartNodeId", state.customStartNodeId ?: JSONObject.NULL)
             .put("customStartLabel", customStartLabel)
             .put("inspectedFeature", inspectedObj)
+            .put("previewTarget", previewTargetObj)
+            .put("previewError", state.previewError ?: JSONObject.NULL)
             .put("previewRoute", previewObj)
             .put("previewAlternates", altsArr)
             .put("selectedAltIdx", selIdx)
             .put("altRouteGeoJson", altGeoJson)
             .put("activeNav", activeNavObj)
+            .put("arrivalInfo", arrivalObj)
             .put("recents", recentsArr)
             .put("runs", runsArr)
             .put("issueFlags", flagsArr)
@@ -407,6 +453,7 @@ object SkiNavBridge {
                 .put("avgGradeDeg", finite(ts.avgGradeDeg))
                 .put("steepestDeg", finite(ts.steepestDeg))
                 .put("steepestName", ts.steepestName ?: JSONObject.NULL)
+                .put("steepestEdgeId", ts.steepestEdgeId ?: JSONObject.NULL)
                 .put("flatM", finite(ts.flatM))
                 .put("flatPct", ts.flatPct)
         } ?: JSONObject.NULL
@@ -424,9 +471,17 @@ object SkiNavBridge {
                     .put("durationSec", finite(leg.durationSec))
                     .put("stepM", finite(leg.stepM))
                     .put("elevationsM", JSONArray(leg.elevationsM.map(::finite)))
-                    .put("gradesDeg", JSONArray(leg.gradesDeg.map(::finite))),
+                    .put("gradesDeg", JSONArray(leg.gradesDeg.map(::finite)))
+                    .put("sampleDistM", JSONArray(leg.sampleDistM.map(::finite))),
             )
         }
+
+        val viaObj = route.viaStop?.let { v ->
+            JSONObject()
+                .put("nodeId", v.nodeId)
+                .put("label", v.label)
+                .put("trailId", v.trailId ?: JSONObject.NULL)
+        } ?: JSONObject.NULL
 
         return JSONObject()
             .put("routeId", route.routeId)
@@ -444,6 +499,7 @@ object SkiNavBridge {
             .put("closingWarning", cwObj)
             .put("terrainStats", statsObj)
             .put("profileLegs", legsArr)
+            .put("viaStop", viaObj)
             .put("bounds", boundsObj)
             .put("routeGeoJson", buildRouteGeoJson(graph, route))
             .put("steps", stepsArr)
@@ -634,7 +690,43 @@ object SkiNavBridge {
                     ?: return
                 val destLabel = obj.optNullableString("destLabel")
                     ?: obj.optNullableString("destinationLabel")
-                controller.previewRouteTo(destNodeId, destLabel)
+                val overrideStartId = obj.optNullableString("overrideStartId")
+                val viaObj = obj.optJSONObject("viaStop")
+                val via = viaObj?.optNullableString("nodeId")?.let { nid ->
+                    RouteViaStop(
+                        nodeId = nid,
+                        label = viaObj.optString("label", controller.pack.graph.nodeLabel(nid)),
+                        trailId = viaObj.optNullableString("trailId"),
+                    )
+                }
+                controller.previewRouteTo(
+                    destNodeId,
+                    destLabel,
+                    preserveSelection = true,
+                    viaStop = via,
+                    overrideStartId = overrideStartId,
+                )
+            }
+            "skiFullRun" -> {
+                val trailId = obj.optNullableString("trailId") ?: return
+                controller.skiFullRun(trailId)
+            }
+            "setViaStop" -> {
+                val viaObj = obj.optJSONObject("viaStop") ?: return
+                val nid = viaObj.optNullableString("nodeId") ?: return
+                val via = RouteViaStop(
+                    nodeId = nid,
+                    label = viaObj.optString("label", controller.pack.graph.nodeLabel(nid)),
+                    trailId = viaObj.optNullableString("trailId"),
+                )
+                controller.setViaStop(via)
+            }
+            "clearViaStop" -> controller.clearViaStop()
+            "dismissArrival" -> controller.dismissArrival()
+            "locate" -> {
+                if (!controller.requestSingleLocationFix()) {
+                    callbacks.onRequestLocationPermission()
+                }
             }
             "previewBackToLodge" -> controller.previewBackToLodge()
             "setCustomStart" -> controller.setCustomStart(obj.optNullableString("nodeId"))

@@ -158,6 +158,7 @@
         id: t.id,
         name: t.name,
         routeNodeId: t.topNodeId,
+        bottomNodeId: t.bottomNodeId || null,
         routeLabel: `Top of ${t.name}`,
         lat: Number(topNode.lat || 0),
         lon: Number(topNode.lon || 0),

@@ -276,11 +276,15 @@
 
     let curX = 0;
     let skiDistBeforeM = 0;
+    let routeDistAcc = 0;
     const defsParts = [];
     const bodyParts = [];
     const modelLegs = [];
 
     profileLegs.forEach((leg, legIdx) => {
+      const legWithRouteOffset = Object.assign({}, leg, { routeDistBeforeM: routeDistAcc });
+      routeDistAcc += Math.max(0, Number(leg.distanceM || 0));
+      leg = legWithRouteOffset;
       const w = rawWidths[legIdx] * wScale;
       const x0 = curX;
       const x1 = legIdx === profileLegs.length - 1 ? W : curX + w;
@@ -309,7 +313,11 @@
           startEleM: sEle,
           endEleM: eEle,
           skiDistBeforeM,
-          distanceM: 0,
+          routeDistBeforeM: leg.routeDistBeforeM || 0,
+          distanceM: Number(leg.distanceM || 0),
+          sampleDistM: Array.isArray(leg.sampleDistM) && leg.sampleDistM.length >= 2
+            ? leg.sampleDistM.map(Number)
+            : [0, Math.max(1, Number(leg.distanceM || 0))],
         });
         return;
       }
@@ -358,7 +366,11 @@
         eles,
         grades,
         skiDistBeforeM,
+        routeDistBeforeM: leg.routeDistBeforeM || 0,
         distanceM: legDistM,
+        sampleDistM: Array.isArray(leg.sampleDistM) && leg.sampleDistM.length === eles.length
+          ? leg.sampleDistM.map(Number)
+          : eles.map((_, idx) => (idx / Math.max(1, eles.length - 1)) * legDistM),
       });
       skiDistBeforeM += legDistM;
     });
@@ -495,6 +507,7 @@
           startEleM: leg.startEleM,
           endEleM: leg.endEleM,
           distM: leg.skiDistBeforeM,
+          distAlongRouteM: (leg.routeDistBeforeM || 0) + localF * (leg.distanceM || 0),
           color: 'var(--lift-red)',
         };
       }
@@ -507,13 +520,17 @@
       const deg = leg.grades[segIdx];
       const gradePct = Math.round(Math.tan((deg * Math.PI) / 180) * 100);
       const yPx = model.mode === 'grade' ? yAtDeg(deg) : yAtEle(eleM);
+      const sd = Array.isArray(leg.sampleDistM) && leg.sampleDistM.length === leg.eles.length
+        ? leg.sampleDistM[segIdx] + (leg.sampleDistM[segIdx + 1] - leg.sampleDistM[segIdx]) * segT
+        : localF * leg.distanceM;
       return {
         kind: 'ski',
         name: leg.name,
         xPct: f * 100,
         yPct: (yPx / model.H) * 100,
         eleM,
-        distM: leg.skiDistBeforeM + localF * leg.distanceM,
+        distM: leg.skiDistBeforeM + sd,
+        distAlongRouteM: (leg.routeDistBeforeM || 0) + sd,
         deg,
         gradePct,
         color: pitchToRadarColor(deg),
@@ -521,6 +538,217 @@
     }
 
     return null;
+  }
+
+  function routeAlongToXPct(model, alongRouteM) {
+    if (!model || !Array.isArray(model.legs) || model.legs.length === 0) return 0;
+    const target = Math.max(0, Number(alongRouteM) || 0);
+    let acc = 0;
+    for (let li = 0; li < model.legs.length; li++) {
+      const leg = model.legs[li];
+      const legDist = Math.max(0, Number(leg.distanceM || 0));
+      const isLast = li === model.legs.length - 1;
+      if (target <= acc + legDist || isLast) {
+        const localM = Math.max(0, Math.min(legDist, target - acc));
+        const segW = Math.max(0, leg.x1 - leg.x0);
+        if (leg.kind === 'lift') {
+          const frac = legDist > 0 ? localM / legDist : 0;
+          return ((leg.x0 + frac * segW) / model.W) * 100;
+        }
+        const sd = leg.sampleDistM;
+        if (Array.isArray(sd) && sd.length >= 2) {
+          const maxIdx = sd.length - 1;
+          let lo = 0;
+          let hi = maxIdx;
+          while (lo < hi - 1) {
+            const mid = (lo + hi) >> 1;
+            if (sd[mid] <= localM) lo = mid;
+            else hi = mid;
+          }
+          const d0 = Number(sd[lo] || 0);
+          const d1 = Number(sd[hi] || d0);
+          const subF = d1 > d0 ? (localM - d0) / (d1 - d0) : 0;
+          const x = leg.x0 + ((lo + subF) / Math.max(1, maxIdx)) * segW;
+          return Math.max(0, Math.min(100, (x / model.W) * 100));
+        }
+        const frac = legDist > 0 ? localM / legDist : 0;
+        return Math.max(0, Math.min(100, ((leg.x0 + frac * segW) / model.W) * 100));
+      }
+      acc += legDist;
+    }
+    return 100;
+  }
+
+  function buildNavProgressStrip(profileLegs) {
+    if (!Array.isArray(profileLegs) || profileLegs.length === 0) return { svgHtml: '', model: null };
+    const W = 320;
+    const H = 38;
+    const padT = 3;
+    const padB = 3;
+    const drawH = H - padT - padB;
+    const liftPx = 22;
+    const liftCount = profileLegs.filter((l) => l.kind === 'lift').length;
+    const totalSkiDist = profileLegs
+      .filter((l) => l.kind !== 'lift')
+      .reduce((s, l) => s + Math.max(10, Number(l.distanceM || 0)), 0);
+    const allEles = [];
+    for (const l of profileLegs) {
+      for (const e of l.elevationsM || []) allEles.push(Number(e));
+    }
+    if (allEles.length < 2) return { svgHtml: '', model: null };
+    const minE = Math.min(...allEles);
+    const maxE = Math.max(...allEles);
+    const span = Math.max(20, maxE - minE);
+    const yAtEle = (e) => padT + drawH - ((e - minE) / span) * drawH;
+    const rawLiftW = liftCount * liftPx;
+    const availSkiW = Math.max(60, W - rawLiftW);
+    const rawWidths = profileLegs.map((leg) => (
+      leg.kind === 'lift'
+        ? liftPx
+        : Math.max(8, (Math.max(10, Number(leg.distanceM || 0)) / Math.max(1, totalSkiDist)) * availSkiW)
+    ));
+    const rawTotalW = rawWidths.reduce((s, w) => s + w, 0) || W;
+    const wScale = W / rawTotalW;
+    let curX = 0;
+    const defsParts = [];
+    const bodyParts = [];
+    const modelLegs = [];
+    profileLegs.forEach((leg, legIdx) => {
+      const w = rawWidths[legIdx] * wScale;
+      const x0 = curX;
+      const x1 = legIdx === profileLegs.length - 1 ? W : curX + w;
+      const segW = Math.max(1, x1 - x0);
+      curX = x1;
+      const distM = Math.max(0, Number(leg.distanceM || 0));
+      if (leg.kind === 'lift') {
+        const sEle = Number(leg.startEleM != null ? leg.startEleM : minE);
+        const eEle = Number(leg.endEleM != null ? leg.endEleM : minE);
+        bodyParts.push(`<rect x="${x0.toFixed(1)}" y="0" width="${segW.toFixed(1)}" height="${H}" fill="var(--red-tint)"/>`);
+        bodyParts.push(`<line x1="${x0.toFixed(1)}" y1="${yAtEle(sEle).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${yAtEle(eEle).toFixed(1)}" stroke="var(--lift-red)" stroke-width="1.8" stroke-dasharray="3,2" vector-effect="non-scaling-stroke"/>`);
+        modelLegs.push({ kind: 'lift', x0, x1, distanceM: distM, sampleDistM: [0, distM] });
+        return;
+      }
+      const eles = Array.isArray(leg.elevationsM) && leg.elevationsM.length >= 2
+        ? leg.elevationsM.map(Number)
+        : [Number(leg.startEleM != null ? leg.startEleM : minE), Number(leg.endEleM != null ? leg.endEleM : minE)];
+      const grades = Array.isArray(leg.gradesDeg) && leg.gradesDeg.length === eles.length - 1
+        ? leg.gradesDeg.map(Number)
+        : new Array(eles.length - 1).fill(0);
+      const gradId = `sn-nav-radar-${legIdx}`;
+      defsParts.push(`<linearGradient id="${gradId}" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">${buildGradientStops(grades)}</linearGradient>`);
+      const linePts = eles.map((e, i) => `${(x0 + (i / Math.max(1, grades.length)) * segW).toFixed(1)},${yAtEle(e).toFixed(1)}`).join(' ');
+      bodyParts.push(`<polygon points="${linePts} ${x1.toFixed(1)},${H} ${x0.toFixed(1)},${H}" fill="url(#${gradId})" fill-opacity="0.86"/>`);
+      bodyParts.push(`<polyline points="${linePts}" fill="none" stroke="var(--text-primary)" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`);
+      modelLegs.push({
+        kind: 'ski',
+        x0,
+        x1,
+        distanceM: distM,
+        sampleDistM: Array.isArray(leg.sampleDistM) && leg.sampleDistM.length === eles.length
+          ? leg.sampleDistM.map(Number)
+          : eles.map((_, idx) => (idx / Math.max(1, eles.length - 1)) * distM),
+      });
+    });
+    const svgHtml = `<svg class="sn-nav-progress-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs>${defsParts.join('')}</defs>${bodyParts.join('')}</svg>`;
+    return { svgHtml, model: { W, H, legs: modelLegs } };
+  }
+
+  function haversineUiM(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = Math.PI / 180;
+    const dp = (lat2 - lat1) * toRad;
+    const dl = (lon2 - lon1) * toRad;
+    const a = Math.sin(dp / 2) ** 2 + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dl / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  function interpolateCoordsAtFrac(coords, frac) {
+    if (!Array.isArray(coords) || coords.length === 0) return null;
+    if (coords.length === 1) return coords[0];
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const segLens = [];
+    let total = 0;
+    for (let i = 1; i < coords.length; i++) {
+      const d = haversineUiM(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
+      segLens.push(d);
+      total += d;
+    }
+    if (total <= 1e-6) return coords[0];
+    const target = f * total;
+    let acc = 0;
+    for (let i = 0; i < segLens.length; i++) {
+      if (target <= acc + segLens[i] || i === segLens.length - 1) {
+        const t = segLens[i] > 1e-6 ? Math.max(0, Math.min(1, (target - acc) / segLens[i])) : 0;
+        return [
+          coords[i][0] + (coords[i + 1][0] - coords[i][0]) * t,
+          coords[i][1] + (coords[i + 1][1] - coords[i][1]) * t,
+        ];
+      }
+      acc += segLens[i];
+    }
+    return coords[coords.length - 1];
+  }
+
+  function interpolateRouteCoordsAtDist(routeGeoJson, distM) {
+    if (!routeGeoJson || !Array.isArray(routeGeoJson.features)) return null;
+    const pts = [];
+    for (const f of routeGeoJson.features) {
+      if (!f || !f.geometry || f.geometry.type !== 'LineString') continue;
+      for (const c of f.geometry.coordinates || []) {
+        const last = pts[pts.length - 1];
+        if (!last || last[0] !== c[0] || last[1] !== c[1]) pts.push(c);
+      }
+    }
+    if (pts.length === 0) return null;
+    if (pts.length === 1) return pts[0];
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) {
+      total += haversineUiM(pts[i - 1][1], pts[i - 1][0], pts[i][1], pts[i][0]);
+    }
+    if (total <= 1e-6) return pts[0];
+    return interpolateCoordsAtFrac(pts, Math.max(0, Math.min(1, (Number(distM) || 0) / total)));
+  }
+
+  const DIFF_RANK_UI = { green: 1, blue: 2, black: 3, double_black: 4 };
+
+  function computeArrivalSuggestions(catalogItems, arrivalInfo, status, prefs, primaryLodgeId = 'poi:day-lodge') {
+    if (!arrivalInfo || !Array.isArray(catalogItems)) return [];
+    const closedTrails = new Set((status && status.closedTrailKeys) || []);
+    const groomedTrails = new Set((status && status.groomedTrailKeys) || []);
+    const maxRank = DIFF_RANK_UI[(prefs && prefs.maxDifficulty) || 'double_black'] || 4;
+    const nearby = [];
+    for (const item of catalogItems) {
+      if (!item || item.kind !== 'trail') continue;
+      const key = item.statusKey || item.id;
+      if (closedTrails.has(key)) continue;
+      if ((DIFF_RANK_UI[item.difficulty] || 2) > maxRank) continue;
+      const d = haversineUiM(arrivalInfo.lat, arrivalInfo.lon, item.lat, item.lon);
+      if (d <= 220) {
+        nearby.push({
+          kind: 'trail',
+          id: item.id,
+          name: item.name,
+          difficulty: item.difficulty,
+          isGroomed: groomedTrails.has(key),
+          distM: d,
+          destNodeId: item.bottomNodeId || item.routeNodeId,
+          viaStop: { nodeId: item.routeNodeId, label: item.name, trailId: item.id },
+        });
+      }
+    }
+    nearby.sort((a, b) => (a.isGroomed !== b.isGroomed ? (a.isGroomed ? -1 : 1) : a.distM - b.distM));
+    const showLodge = arrivalInfo.destinationNodeId !== primaryLodgeId;
+    const out = nearby.slice(0, showLodge ? 2 : 3);
+    if (showLodge) {
+      out.push({
+        kind: 'poi',
+        id: primaryLodgeId,
+        name: 'Back to Day Lodge',
+        destNodeId: primaryLodgeId,
+        viaStop: null,
+      });
+    }
+    return out;
   }
 
   if (typeof module !== 'undefined' && module.exports && typeof window === 'undefined') {
@@ -535,6 +763,11 @@
       buildTrailProfile,
       buildRouteProfile,
       lookupProfileSample,
+      routeAlongToXPct,
+      buildNavProgressStrip,
+      interpolateCoordsAtFrac,
+      interpolateRouteCoordsAtDist,
+      computeArrivalSuggestions,
     };
     return;
   }
@@ -630,6 +863,28 @@
   let activeRenderKey = '';
   let profileChartMode = 'altitude';
   let activeProfileModels = {};
+  let searchMode = 'navigate'; // 'navigate' | 'pickVia'
+  let searchGroomedOnly = false;
+  let trailColorMode = (() => {
+    try {
+      const saved = window.localStorage.getItem('skinav.ui.trailColorMode');
+      return saved === 'steepness' || saved === 'groomed' ? saved : 'difficulty';
+    } catch (_e) {
+      return 'difficulty';
+    }
+  })();
+  const navStripCache = new Map();
+
+  function statusLabelUi(opStatus, isOpen) {
+    switch (opStatus) {
+      case 'on_hold': return 'On Hold';
+      case 'delayed': return 'Delayed';
+      case 'scheduled': return 'Scheduled';
+      case 'closed': return 'Closed';
+      case 'open': return 'Open';
+      default: return isOpen ? 'Open' : 'Closed';
+    }
+  }
 
   function send(msg) {
     if (window.SkiNavBridge && typeof window.SkiNavBridge.postMessage === 'function') {
@@ -667,8 +922,9 @@
 
   function currentScreenMode() {
     if (state && state.activeNav) return 'activeNav';
-    if (state && state.previewRoute) return 'directions';
+    if (state && (state.previewRoute || state.previewTarget)) return 'directions';
     if (state && state.inspectedFeature) return 'place';
+    if (state && state.arrivalInfo) return 'arrival';
     return 'explore';
   }
 
@@ -760,6 +1016,14 @@
         right: 0,
       };
     }
+    if (mode === 'arrival') {
+      return {
+        top: Math.round(topInset + 72),
+        bottom: Math.round(bottomInset + 260),
+        left: 0,
+        right: 0,
+      };
+    }
     return {
       top: Math.round(topInset + 116),
       bottom: Math.round(bottomInset + 86),
@@ -808,10 +1072,18 @@
     const prefs = state.prefs || {};
     const closedTrails = Array.isArray(st.closedTrailKeys) ? st.closedTrailKeys : [];
     const closedLifts = Array.isArray(st.closedLiftKeys) ? st.closedLiftKeys : [];
-    const statusSig = `${closedTrails.join(',')}|${closedLifts.join(',')}|${Boolean(prefs.allowVillageSide)}`;
+    const groomedTrails = Array.isArray(st.groomedTrailKeys) ? st.groomedTrailKeys : [];
+    const statusSig = `${closedTrails.join(',')}|${closedLifts.join(',')}|${groomedTrails.join(',')}|${Boolean(prefs.allowVillageSide)}`;
     if (statusSig !== lastStatusSig) {
       lastStatusSig = statusSig;
-      window.SkiNavMap.setStatus(closedTrails, closedLifts, Boolean(prefs.allowVillageSide));
+      window.SkiNavMap.setStatus(closedTrails, closedLifts, Boolean(prefs.allowVillageSide), groomedTrails);
+    }
+    const mode = currentScreenMode();
+    if (typeof window.SkiNavMap.setTrailColorMode === 'function') {
+      const effColorMode = (mode === 'directions' || mode === 'activeNav')
+        ? 'difficulty'
+        : (trailColorMode === 'groomed' && st.freshness !== 'FRESH' ? 'difficulty' : trailColorMode);
+      window.SkiNavMap.setTrailColorMode(effColorMode);
     }
 
     const flagsFc = state.flagsGeoJson || { type: 'FeatureCollection', features: [] };
@@ -823,7 +1095,6 @@
 
     window.SkiNavMap.setGps(state.gpsFix || null, state.compassMode === 'HEADING_UP', Boolean(state.activeNav));
 
-    const mode = currentScreenMode();
     if (mode === 'place' && state.inspectedFeature && Number.isFinite(state.inspectedFeature.lon) && Number.isFinite(state.inspectedFeature.lat)) {
       const f = state.inspectedFeature;
       const selKey = `${f.kind}:${f.id}:${f.lon}:${f.lat}`;
@@ -947,6 +1218,12 @@
         </div>
       </div>
       ${renderRightRail()}
+      ${trailColorMode === 'steepness' ? `
+        <div class="sn-map-radar-legend" aria-label="Trail steepness color scale">
+          <div class="sn-radar-bar" aria-hidden="true"></div>
+          <div class="sn-radar-ticks"><span>0°</span><span>10°</span><span>20°</span><span>30°</span><span>40°+</span></div>
+        </div>
+      ` : ''}
       <div class="sn-bottom-bar">
         <button type="button" class="sn-cta-secondary" data-act="back-to-lodge">${I.lodge(19)}<span>Back to Lodge</span></button>
         <button type="button" class="sn-cta-primary" data-act="open-search" data-cat="all">${I.directions(20)}<span>Directions</span></button>
@@ -967,7 +1244,8 @@
       badgeParts.push(`<span class="sn-badge">${escHtml(f.badgeLabel)}</span>`);
     }
     if (f.statusKey) {
-      badgeParts.push(`<span class="sn-badge ${f.isOpen ? 'is-open' : 'is-closed'}">${f.isOpen ? 'Open' : 'Closed'}</span>`);
+      const sCls = !f.isOpen ? 'is-closed' : (f.operatingStatus === 'delayed' || f.operatingStatus === 'scheduled' ? 'is-warn' : 'is-open');
+      badgeParts.push(`<span class="sn-badge ${sCls}">${escHtml(statusLabelUi(f.operatingStatus, f.isOpen))}</span>`);
     }
     if (f.isGroomed) {
       badgeParts.push(`<span class="sn-badge is-groomed">Groomed</span>`);
@@ -1009,9 +1287,11 @@
             <button type="button" class="sn-icon-btn" data-act="dismiss-inspect" aria-label="Close place sheet">${I.close(20)}</button>
           </div>
           ${sparkHtml}
+          ${f.reason ? `<div class="sn-notice ${!f.isOpen ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(f.reason)}</span></div>` : ''}
           ${f.exceedsDifficultyFilter ? `<div class="sn-notice">${I.warning(17)}<span>Above your current difficulty filter (${escHtml(DIFF_DISPLAY[(state.prefs && state.prefs.maxDifficulty) || 'double_black'] || '')}). Routing may skip this run unless you raise the cap.</span></div>` : ''}
           <div class="sn-sheet-actions">
             <button type="button" class="sn-btn is-primary is-lg" data-act="preview-route">${I.directions(19)}<span>Directions</span></button>
+            ${f.kind === 'trail' ? `<button type="button" class="sn-btn is-lg" data-act="ski-full-run" ${!f.isOpen ? 'disabled' : ''}>Ski run</button>` : ''}
             ${hasFreshGps ? `<button type="button" class="sn-btn is-lg" data-act="place-start">Start</button>` : ''}
             ${f.statusKey ? `<button type="button" class="sn-btn ${f.isOpen ? 'is-danger' : ''}" data-act="toggle-inspected-closed">${f.isOpen ? 'Mark Closed' : 'Mark Open'}</button>` : ''}
             <button type="button" class="sn-btn" data-act="open-flag">${I.flag(17)}<span>Flag</span></button>
@@ -1044,17 +1324,20 @@
 
   function renderDirections() {
     const r = state && state.previewRoute;
-    if (!r) return '';
+    const tgt = state && state.previewTarget;
+    if (!r && !tgt) return '';
     const prefs = (state && state.prefs) || {};
-    const cw = r.closingWarning || { level: 'NONE', message: '' };
-    const showWarn = cw.level === 'TIGHT' || cw.level === 'MISSED';
+    const viaStop = (r && r.viaStop) || (tgt && tgt.viaStop) || null;
+    const destLabel = (r && r.destinationLabel) || (tgt && tgt.destLabel) || '';
+    const cw = (r && r.closingWarning) || { level: 'NONE', message: '' };
+    const showWarn = Boolean(r && (cw.level === 'TIGHT' || cw.level === 'MISSED'));
     const isDebug = Boolean(state && state.isDebug);
     const alts = Array.isArray(state && state.previewAlternates) ? state.previewAlternates : [];
     const selIdx = Math.max(0, Math.min(Number((state && state.selectedAltIdx) || 0), Math.max(0, alts.length - 1)));
     const riderLabel = prefs.riderMode === 'BOARD' ? 'Boarder' : 'Skier';
     const preferLabel = (PRIORITY_OPTIONS.find((p) => p.name === prefs.priority) || PRIORITY_OPTIONS[0]).label;
 
-    const ts = r.terrainStats;
+    const ts = r && r.terrainStats;
     const statsStripHtml = ts ? (() => {
       const flatClass = Number(ts.flatPct || 0) > 15 ? 'sn-flat-warn' : '';
       const steepPart = Number(ts.steepestDeg || 0) > 0
@@ -1066,9 +1349,10 @@
       return `<div class="sn-terrain-stats">↓${escHtml(formatVertFt(ts.verticalDropM || 0))} · avg ${Number(ts.avgGradeDeg || 0).toFixed(0)}°${steepPart}${flatPart}</div>`;
     })() : '';
 
-    const visibleAlts = previewDetent === 'expanded'
-      ? alts
-      : (alts.length > 0 ? [alts[selIdx]] : []);
+    const showAltList = Boolean(r && !viaStop && alts.length > 0);
+    const visibleAlts = showAltList
+      ? (previewDetent === 'expanded' ? alts : [alts[selIdx]])
+      : [];
 
     const altRowsHtml = visibleAlts.length > 0 ? `
       <div class="sn-alt-list" role="radiogroup" aria-label="Route options">
@@ -1091,11 +1375,23 @@
       </div>
     ` : '';
 
-    const routeBuilt = previewDetent === 'expanded' && Array.isArray(r.profileLegs) && r.profileLegs.length > 0
+    const routeBuilt = r && previewDetent === 'expanded' && Array.isArray(r.profileLegs) && r.profileLegs.length > 0
       ? buildRouteProfile(r.profileLegs, profileChartMode)
       : { html: '', model: null };
     if (routeBuilt.model) activeProfileModels.route = routeBuilt.model;
     const routeProfileHtml = routeBuilt.html;
+
+    const viaRowHtml = viaStop
+      ? `
+        <div class="sn-dir-field sn-dir-via-row">
+          <span class="sn-dir-label">Via</span>
+          <span class="sn-dir-value">${escHtml(viaStop.label)}</span>
+          <button type="button" class="sn-via-clear" data-act="clear-via" aria-label="Remove stop">${I.close(14)}</button>
+        </div>
+      `
+      : '';
+
+    const startVal = (state && state.customStartNodeId ? state.customStartLabel : (r && r.startLabel)) || (state && state.customStartLabel) || 'Auto (Day Lodge)';
 
     return `
       <div class="sn-top-stack">
@@ -1105,12 +1401,13 @@
             <div class="sn-dir-fields">
               <button type="button" class="sn-dir-field is-btn" data-act="open-start-picker" aria-label="Change start point">
                 <span class="sn-dir-label">From</span>
-                <span class="sn-dir-value">${escHtml((state && state.customStartNodeId ? state.customStartLabel : r.startLabel) || (state && state.customStartLabel) || 'Auto (Day Lodge)')}</span>
+                <span class="sn-dir-value">${escHtml(startVal)}</span>
                 ${I.chevronDown(16)}
               </button>
+              ${viaRowHtml}
               <div class="sn-dir-field">
                 <span class="sn-dir-label">To</span>
-                <span class="sn-dir-value">${escHtml(r.destinationLabel)}</span>
+                <span class="sn-dir-value">${escHtml(destLabel)}</span>
               </div>
             </div>
           </div>
@@ -1120,7 +1417,8 @@
               <span>Options</span>
               ${previewOptionsOpen ? I.chevronUp(15) : I.chevronDown(15)}
             </button>
-            <span class="sn-card-sub">${escHtml(riderLabel)} · ${escHtml(DIFF_DISPLAY[prefs.maxDifficulty] || '2× Black')} · ${escHtml(preferLabel)}</span>
+            ${!viaStop ? `<button type="button" class="sn-seg-btn" data-act="open-via-picker">+ Add stop</button>` : ''}
+            <span class="sn-card-sub" style="margin-left:auto">${escHtml(riderLabel)} · ${escHtml(DIFF_DISPLAY[prefs.maxDifficulty] || '2× Black')} · ${escHtml(preferLabel)}</span>
           </div>
           ${previewOptionsOpen ? `
             <div class="sn-options-panel">
@@ -1136,30 +1434,78 @@
         </div>
       </div>
 
-      <section class="sn-sheet ${previewDetent === 'expanded' ? 'is-expanded' : ''}" data-sheet="directions" aria-label="Route preview">
+      <section class="sn-sheet ${previewDetent === 'expanded' && r ? 'is-expanded' : ''}" data-sheet="directions" aria-label="Route preview">
         <div class="sn-sheet-handle" data-handle="directions" role="button" tabindex="0" aria-label="Expand or collapse route steps"></div>
         <div class="sn-sheet-content">
-          ${altRowsHtml || `
-            <div class="sn-preview-headline">
-              <span class="sn-eta-big">${escHtml(formatEtaMin(r.totalDurationSec))}</span>
-              <span class="sn-preview-meta">
-                <span>${escHtml(formatDist(r.totalDistanceM))}</span>
-                <span>·</span>
-                <span>${r.liftCount} ${r.liftCount === 1 ? 'lift' : 'lifts'}</span>
-                ${r.maxDifficulty ? `<span>·</span>${I.diffIcon(r.maxDifficulty, 13)}<span>${escHtml(DIFF_DISPLAY[r.maxDifficulty] || r.maxDifficulty)}</span>` : ''}
-              </span>
+          ${r ? `
+            ${altRowsHtml || `
+              <div class="sn-preview-headline">
+                <span class="sn-eta-big">${escHtml(formatEtaMin(r.totalDurationSec))}</span>
+                <span class="sn-preview-meta">
+                  <span>${escHtml(formatDist(r.totalDistanceM))}</span>
+                  <span>·</span>
+                  <span>${r.liftCount} ${r.liftCount === 1 ? 'lift' : 'lifts'}</span>
+                  ${r.maxDifficulty ? `<span>·</span>${I.diffIcon(r.maxDifficulty, 13)}<span>${escHtml(DIFF_DISPLAY[r.maxDifficulty] || r.maxDifficulty)}</span>` : ''}
+                </span>
+              </div>
+              ${viaStop ? `<div class="sn-row-badges" style="margin-top:4px"><span class="sn-badge is-groomed">Via ${escHtml(viaStop.label)}</span></div>` : ''}
+            `}
+            ${statsStripHtml}
+            ${r.arrivalLocal && r.closeTimeLocal ? `<div class="sn-sheet-sub">Arrive ${escHtml(r.arrivalLocal)} · lifts close ${escHtml(r.closeTimeLocal)}</div>` : ''}
+            ${showWarn ? `<div class="sn-notice ${cw.level === 'MISSED' ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(cw.message)}</span></div>` : ''}
+            <div class="sn-sheet-actions">
+              <button type="button" class="sn-btn is-primary is-lg" data-act="start-nav">${I.directions(19)}<span>Start</span></button>
+              ${isDebug ? `<button type="button" class="sn-btn is-lg" data-act="start-sim">Sim</button>` : ''}
+              <button type="button" class="sn-btn is-lg" data-act="toggle-preview-steps">${previewDetent === 'expanded' ? 'Hide Details' : 'Details'}</button>
+            </div>
+            ${routeProfileHtml}
+            ${previewDetent === 'expanded' ? renderStepsListHtml(r.steps) : ''}
+          ` : `
+            <div class="sn-unroutable-box">
+              <div class="sn-notice is-danger" style="margin-top:0">${I.warning(17)}<span>${escHtml((state && state.previewError) || `No open route to ${destLabel} with current filters or closures.`)}</span></div>
+              <div class="sn-sheet-actions">
+                <button type="button" class="sn-btn is-primary is-lg" data-act="open-start-picker">Change start</button>
+                ${state && state.customStartNodeId ? `<button type="button" class="sn-btn is-lg" data-act="reset-auto-start">Reset to Auto</button>` : ''}
+                <button type="button" class="sn-btn is-lg" data-act="toggle-preview-options">Route options</button>
+              </div>
             </div>
           `}
-          ${statsStripHtml}
-          ${r.arrivalLocal && r.closeTimeLocal ? `<div class="sn-sheet-sub">Arrive ${escHtml(r.arrivalLocal)} · lifts close ${escHtml(r.closeTimeLocal)}</div>` : ''}
-          ${showWarn ? `<div class="sn-notice ${cw.level === 'MISSED' ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(cw.message)}</span></div>` : ''}
-          <div class="sn-sheet-actions">
-            <button type="button" class="sn-btn is-primary is-lg" data-act="start-nav">${I.directions(19)}<span>Start</span></button>
-            ${isDebug ? `<button type="button" class="sn-btn is-lg" data-act="start-sim">Sim</button>` : ''}
-            <button type="button" class="sn-btn is-lg" data-act="toggle-preview-steps">${previewDetent === 'expanded' ? 'Hide Details' : 'Details'}</button>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderArrivalCard() {
+    const arr = state && state.arrivalInfo;
+    if (!arr) return '';
+    const st = (state && state.status) || {};
+    const prefs = (state && state.prefs) || {};
+    const suggestions = computeArrivalSuggestions(catalog.items, arr, st, prefs, catalog.primaryLodgePoiId || 'poi:day-lodge');
+    return `
+      ${renderRightRail()}
+      <section class="sn-sheet sn-arrival-sheet" data-sheet="arrival" aria-label="Arrived">
+        <div class="sn-sheet-content" style="padding-top:14px">
+          <div class="sn-sheet-header">
+            <div style="min-width:0;flex:1">
+              <div class="sn-row-badges" style="margin-bottom:4px"><span class="sn-badge is-open">Arrived</span></div>
+              <h2 class="sn-sheet-title">${escHtml(arr.destinationLabel)}</h2>
+              <p class="sn-sheet-sub">${suggestions.length ? 'Next run from here' : 'Ready for your next route'}</p>
+            </div>
+            <button type="button" class="sn-icon-btn" data-act="dismiss-arrival" aria-label="Dismiss arrival card">${I.close(20)}</button>
           </div>
-          ${routeProfileHtml}
-          ${previewDetent === 'expanded' ? renderStepsListHtml(r.steps) : ''}
+          ${suggestions.length ? `
+            <div class="sn-arrival-list">
+              ${suggestions.map((sg) => {
+                if (sg.kind === 'poi') {
+                  return `<button type="button" class="sn-arrival-row" data-act="arrival-pick" data-dest-id="${escHtml(sg.destNodeId)}" data-dest-label="Day Lodge">${I.lodge(18)}<span class="sn-row-main"><span class="sn-row-title">${escHtml(sg.name)}</span></span></button>`;
+                }
+                return `<button type="button" class="sn-arrival-row" data-act="arrival-pick" data-dest-id="${escHtml(sg.destNodeId)}" data-dest-label="${escHtml('Bottom of ' + sg.name)}" data-via-node="${escHtml(sg.viaStop.nodeId)}" data-via-label="${escHtml(sg.name)}" data-via-trail="${escHtml(sg.viaStop.trailId)}">${I.diffIcon(sg.difficulty, 15)}<span class="sn-row-main"><span class="sn-row-title">${escHtml(sg.name)}</span></span>${sg.isGroomed ? `<span class="sn-badge is-groomed">Groomed</span>` : ''}</button>`;
+              }).join('')}
+            </div>
+          ` : ''}
+          <div class="sn-sheet-actions">
+            <button type="button" class="sn-btn is-primary is-lg" data-act="dismiss-arrival">Done</button>
+          </div>
         </div>
       </section>
     `;
@@ -1172,8 +1518,43 @@
     const nxt = nav.nextStep || null;
     const isOff = nav.motionState === 'OFF_ROUTE_PENDING';
     const isLift = Boolean(nav.activeLiftId) || nav.motionState === 'RIDING_LIFT';
-    const routeSteps = (nav.route && nav.route.steps) || [];
+    const route = nav.route || null;
+    const routeSteps = (route && route.steps) || [];
     const voiceOn = Boolean(state && state.voiceEnabled);
+
+    let progressStripHtml = '';
+    let navProfileHtml = '';
+    if (route && Array.isArray(route.profileLegs) && route.profileLegs.length > 0) {
+      const theme = (state && state.theme) || 'dark';
+      const cacheKey = `${route.routeId || 'r'}|${theme}`;
+      let builtStrip = navStripCache.get(cacheKey);
+      if (!builtStrip) {
+        builtStrip = buildNavProgressStrip(route.profileLegs);
+        if (navStripCache.size >= 8) {
+          const oldest = navStripCache.keys().next().value;
+          navStripCache.delete(oldest);
+        }
+        navStripCache.set(cacheKey, builtStrip);
+      }
+      if (builtStrip && builtStrip.model) {
+        const alongM = Number.isFinite(Number(nav.alongRouteM))
+          ? Number(nav.alongRouteM)
+          : Math.max(0, Number(route.totalDistanceM || 0) - Number(nav.remainingDistanceM || 0));
+        const pct = routeAlongToXPct(builtStrip.model, alongM);
+        progressStripHtml = `
+          <div class="sn-nav-progress-strip" aria-hidden="true">
+            ${builtStrip.svgHtml}
+            <div class="sn-nav-progress-dim" style="width:${pct.toFixed(1)}%"></div>
+            <div class="sn-nav-progress-cursor" style="left:${pct.toFixed(1)}%"></div>
+          </div>
+        `;
+      }
+      if (navStepsOpen) {
+        const fullBuilt = buildRouteProfile(route.profileLegs, profileChartMode);
+        if (fullBuilt.model) activeProfileModels.route = fullBuilt.model;
+        navProfileHtml = fullBuilt.html;
+      }
+    }
 
     return `
       <div class="sn-top-stack">
@@ -1199,10 +1580,11 @@
           <div class="sn-nav-summary">
             <div class="sn-nav-metrics">
               <div class="sn-nav-eta">${escHtml(formatEtaMin(nav.remainingDurationSec))} <span style="color:var(--text-secondary);font-size:15px">· ${escHtml(formatDist(nav.remainingDistanceM))}</span></div>
-              <div class="sn-nav-eta-sub">${nav.arrivalLocal && nav.closeTimeLocal ? `Arrive ${escHtml(nav.arrivalLocal)} · lifts close ${escHtml(nav.closeTimeLocal)}` : escHtml((nav.route && nav.route.destinationLabel) || '')}</div>
+              <div class="sn-nav-eta-sub">${nav.arrivalLocal && nav.closeTimeLocal ? `Arrive ${escHtml(nav.arrivalLocal)} · lifts close ${escHtml(nav.closeTimeLocal)}` : escHtml((route && route.destinationLabel) || '')}</div>
             </div>
             <button type="button" class="sn-nav-end-btn" data-act="stop-nav" aria-label="End navigation">${I.close(22)}</button>
           </div>
+          ${progressStripHtml}
           <div class="sn-nav-controls">
             <button type="button" class="sn-btn" data-act="mark-seg-closed">${I.warning(16)}<span>Mark closed</span></button>
             <button type="button" class="sn-btn ${navStepsOpen ? 'is-primary' : ''}" data-act="toggle-nav-steps">${navStepsOpen ? I.chevronDown(16) : I.chevronUp(16)}<span>Steps</span></button>
@@ -1214,6 +1596,7 @@
               <button type="button" class="sn-btn" data-act="force-reroute">${I.refresh(16)}<span>Reroute</span></button>
               <button type="button" class="sn-btn ${voiceOn ? 'is-primary' : ''}" data-act="toggle-voice">${voiceOn ? I.voiceOn(16) : I.voiceOff(16)}<span>${voiceOn ? 'Voice on' : 'Muted'}</span></button>
             </div>
+            ${navProfileHtml}
             ${renderStepsListHtml(routeSteps)}
           </div>
         ` : ''}
@@ -1268,7 +1651,7 @@
       closedTrailKeys: st.closedTrailKeys || [],
       groomedTrailKeys: st.groomedTrailKeys || [],
       recents,
-    });
+    }).filter((x) => !searchGroomedOnly || x.isGroomed);
 
     if (!searchQuery.trim() && searchCategory === 'all') {
       const quickIds = [
@@ -1303,18 +1686,26 @@
       { id: 'parks', label: 'Parks' },
       { id: 'places', label: 'Places' },
     ];
+    const st = (state && state.status) || {};
+    const hasGroomed = Array.isArray(st.groomedTrailKeys) && st.groomedTrailKeys.length > 0;
+    const isPickVia = searchMode === 'pickVia';
     return `
-      <div class="sn-overlay" data-overlay="search" role="dialog" aria-label="Search resort">
+      <div class="sn-overlay" data-overlay="search" role="dialog" aria-label="${isPickVia ? 'Add stop' : 'Search resort'}">
         <div class="sn-overlay-header">
           <button type="button" class="sn-icon-btn" data-act="close-overlay" aria-label="Back">${I.back(22)}</button>
           <div class="sn-search-input-wrap">
-            <input id="sn-search-input" class="sn-search-input" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search ${escHtml(catalog.shortName || 'Bear Valley')}…" value="${escHtml(searchQuery)}">
+            <input id="sn-search-input" class="sn-search-input" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${isPickVia ? 'Add stop (run, lift, park)…' : `Search ${escHtml(catalog.shortName || 'Bear Valley')}…`}" value="${escHtml(searchQuery)}">
             <button type="button" id="sn-search-clear" class="sn-icon-btn ${searchQuery ? '' : 'sn-hidden'}" data-act="clear-search" aria-label="Clear search">${I.clear(18)}</button>
           </div>
         </div>
         <div class="sn-tabs" role="tablist">
           ${tabs.map((t) => `<button type="button" role="tab" class="sn-tab ${searchCategory === t.id ? 'is-active' : ''}" data-act="search-tab" data-cat="${t.id}">${t.label}</button>`).join('')}
         </div>
+        ${hasGroomed && searchCategory === 'trails' ? `
+          <div class="sn-search-filter-bar">
+            <button type="button" class="sn-seg-btn ${searchGroomedOnly ? 'is-active' : ''}" data-act="toggle-search-groomed">Groomed only</button>
+          </div>
+        ` : ''}
         <div id="sn-search-results" class="sn-scroll-body">${buildSearchResultsHtml()}</div>
       </div>
     `;
@@ -1358,6 +1749,15 @@
           <div class="sn-card">
             <div class="sn-card-title">Routing & difficulty</div>
             ${renderRoutingPrefsGroupsHtml(prefs, { includeVillageSide: false })}
+          </div>
+          <div class="sn-card">
+            <div class="sn-opt-label">Trail color</div>
+            <div class="sn-seg-row">
+              <button type="button" class="sn-seg-btn ${trailColorMode === 'difficulty' ? 'is-active' : ''}" data-act="set-trail-color" data-mode="difficulty">Difficulty</button>
+              <button type="button" class="sn-seg-btn ${trailColorMode === 'steepness' ? 'is-active' : ''}" data-act="set-trail-color" data-mode="steepness">Steepness</button>
+              <button type="button" class="sn-seg-btn ${trailColorMode === 'groomed' && st.freshness === 'FRESH' ? 'is-active' : ''}" data-act="set-trail-color" data-mode="groomed" ${st.freshness !== 'FRESH' ? 'disabled' : ''}>Groomed</button>
+            </div>
+            ${st.freshness !== 'FRESH' ? `<div class="sn-card-sub">Sync live status to view groomed runs</div>` : ''}
           </div>
           <div class="sn-card">
             <div class="sn-opt-label">Map theme</div>
@@ -1423,23 +1823,33 @@
         </div>
         <div class="sn-section-label">Lifts</div>
         ${lifts.map((l) => {
-          const open = !closedLifts.has(l.statusKey || l.id);
+          const k = l.statusKey || l.id;
+          const open = !closedLifts.has(k);
+          const opSt = (st.liftStatuses && st.liftStatuses[k]) || (open ? 'open' : 'closed');
+          const reason = st.liftReasons && st.liftReasons[k];
           return `
             <div class="sn-list-row" style="min-height:52px">
-              <span class="sn-row-main"><span class="sn-row-title">${escHtml(l.name)}</span></span>
-              <button type="button" class="sn-toggle-pill ${open ? 'is-open' : 'is-closed'}" data-act="toggle-lift" data-key="${escHtml(l.statusKey || l.id)}">${open ? 'Open' : 'Closed'}</button>
+              <span class="sn-row-main">
+                <span class="sn-row-title">${escHtml(l.name)}</span>
+                ${reason ? `<span class="sn-row-sub">${escHtml(reason)}</span>` : ''}
+              </span>
+              <button type="button" class="sn-toggle-pill ${open ? 'is-open' : 'is-closed'}" data-act="toggle-lift" data-key="${escHtml(k)}">${escHtml(statusLabelUi(opSt, open))}</button>
             </div>
           `;
         }).join('')}
         <div class="sn-section-label">Trails</div>
         ${trails.map((t) => {
-          const open = !closedTrails.has(t.statusKey || t.id);
+          const k = t.statusKey || t.id;
+          const open = !closedTrails.has(k);
+          const opSt = (st.trailStatuses && st.trailStatuses[k]) || (open ? 'open' : 'closed');
+          const reason = st.trailReasons && st.trailReasons[k];
           return `
             <div class="sn-list-row" style="min-height:52px">
               <span class="sn-row-main">
                 <span class="sn-row-title-line">${I.diffIcon(t.difficulty, 12)}<span class="sn-row-title">${escHtml(t.name)}</span></span>
+                ${reason ? `<span class="sn-row-sub">${escHtml(reason)}</span>` : ''}
               </span>
-              <button type="button" class="sn-toggle-pill ${open ? 'is-open' : 'is-closed'}" data-act="toggle-trail" data-key="${escHtml(t.statusKey || t.id)}">${open ? 'Open' : 'Closed'}</button>
+              <button type="button" class="sn-toggle-pill ${open ? 'is-open' : 'is-closed'}" data-act="toggle-trail" data-key="${escHtml(k)}">${escHtml(statusLabelUi(opSt, open))}</button>
             </div>
           `;
         }).join('')}
@@ -1514,7 +1924,7 @@
     const undo = state && state.undoAction;
     const toast = state && state.toast;
     const mode = currentScreenMode();
-    const highCls = mode === 'activeNav' || mode === 'place' || mode === 'directions' ? 'is-high' : '';
+    const highCls = mode === 'activeNav' || mode === 'place' || mode === 'directions' || mode === 'arrival' ? 'is-high' : '';
     if (undo && undo.label) {
       return `
         <div class="sn-toast ${highCls}" role="status">
@@ -1638,12 +2048,29 @@
           const prefix = sample.name ? `${escHtml(sample.name)} · ` : '';
           readout.innerHTML = `<span class="sn-profile-swatch" style="background:${sample.color}"></span>${prefix}${escHtml(formatEleFt(sample.eleM))} · ${degStr} · ${escHtml(formatDist(sample.distM))}`;
         }
+
+        if (window.SkiNavMap && typeof window.SkiNavMap.setScrubMarker === 'function') {
+          let ll = null;
+          if (model.type === 'trail' && state && state.inspectedFeature && typeof window.SkiNavMap.getTrailCoords === 'function') {
+            const coords = window.SkiNavMap.getTrailCoords(state.inspectedFeature.id);
+            ll = interpolateCoordsAtFrac(coords, frac);
+          } else if (model.type === 'route' && sample.distAlongRouteM != null) {
+            const rt = (state && state.activeNav && state.activeNav.route) || (state && state.previewRoute) || null;
+            if (rt && rt.routeGeoJson) {
+              ll = interpolateRouteCoordsAtDist(rt.routeGeoJson, sample.distAlongRouteM);
+            }
+          }
+          if (ll) window.SkiNavMap.setScrubMarker(ll[0], ll[1], sample.kind === 'lift' ? '#EF4444' : sample.color);
+        }
       };
 
       const clearScrub = () => {
         cursor.style.display = 'none';
         dot.style.display = 'none';
         readout.innerHTML = model.defaultReadoutHtml;
+        if (window.SkiNavMap && typeof window.SkiNavMap.clearScrubMarker === 'function') {
+          window.SkiNavMap.clearScrubMarker();
+        }
       };
 
       plot.addEventListener('pointerdown', (ev) => {
@@ -1711,12 +2138,16 @@
       return;
     }
 
+    if (window.SkiNavMap && typeof window.SkiNavMap.clearScrubMarker === 'function') {
+      window.SkiNavMap.clearScrubMarker();
+    }
     activeProfileModels = {};
     const mode = currentScreenMode();
     let html = '';
     if (mode === 'activeNav') html = renderActiveNav();
     else if (mode === 'directions') html = renderDirections();
     else if (mode === 'place') html = renderPlaceSheet();
+    else if (mode === 'arrival') html = renderArrivalCard();
     else html = renderExplore();
 
     if (activeOverlay === 'search') html += renderSearchOverlay();
@@ -1736,6 +2167,13 @@
     const dirSheet = uiRoot.querySelector('[data-sheet="directions"]');
     if (dirSheet) wireSheetDrag(dirSheet, 'directions');
     wireProfileScrub(uiRoot);
+
+    const navBottom = uiRoot.querySelector('.sn-nav-bottom');
+    if (navBottom && navBottom.offsetHeight > 0) {
+      uiRoot.style.setProperty('--sn-nav-bottom-h', `${navBottom.offsetHeight}px`);
+    } else {
+      uiRoot.style.removeProperty('--sn-nav-bottom-h');
+    }
 
     if (overlayOpenedSearch) {
       const inp = document.getElementById('sn-search-input');
@@ -1759,10 +2197,75 @@
     switch (act) {
       case 'open-search':
         haptic('tick');
+        searchMode = 'navigate';
         searchCategory = btn.getAttribute('data-cat') || 'all';
         activeOverlay = 'search';
         render();
         break;
+      case 'open-via-picker':
+        haptic('tick');
+        searchMode = 'pickVia';
+        searchCategory = 'trails';
+        searchQuery = '';
+        activeOverlay = 'search';
+        render();
+        break;
+      case 'toggle-search-groomed':
+        haptic('tick');
+        searchGroomedOnly = !searchGroomedOnly;
+        render();
+        break;
+      case 'ski-full-run':
+        if (state && state.inspectedFeature && state.inspectedFeature.kind === 'trail' && state.inspectedFeature.isOpen) {
+          haptic('confirm');
+          previewDetent = 'peek';
+          previewOptionsOpen = false;
+          send({ type: 'skiFullRun', trailId: state.inspectedFeature.id });
+        }
+        break;
+      case 'clear-via':
+        haptic('tick');
+        send({ type: 'clearViaStop' });
+        break;
+      case 'reset-auto-start':
+        haptic('tick');
+        send({ type: 'setCustomStart', nodeId: null });
+        break;
+      case 'dismiss-arrival':
+        haptic('tick');
+        send({ type: 'dismissArrival' });
+        break;
+      case 'arrival-pick': {
+        haptic('confirm');
+        const arr = state && state.arrivalInfo;
+        const destId = btn.getAttribute('data-dest-id');
+        const destLabel = btn.getAttribute('data-dest-label');
+        const viaNode = btn.getAttribute('data-via-node');
+        const viaLabel = btn.getAttribute('data-via-label');
+        const viaTrail = btn.getAttribute('data-via-trail');
+        send({ type: 'dismissArrival' });
+        if (arr && destId) {
+          previewDetent = 'peek';
+          previewOptionsOpen = false;
+          send({
+            type: 'previewRoute',
+            destNodeId: destId,
+            destLabel,
+            overrideStartId: arr.destinationNodeId,
+            viaStop: viaNode ? { nodeId: viaNode, label: viaLabel, trailId: viaTrail || null } : null,
+          });
+        }
+        break;
+      }
+      case 'set-trail-color': {
+        haptic('tick');
+        const nextMode = btn.getAttribute('data-mode') || 'difficulty';
+        trailColorMode = nextMode === 'steepness' || nextMode === 'groomed' ? nextMode : 'difficulty';
+        try { window.localStorage.setItem('skinav.ui.trailColorMode', trailColorMode); } catch (_e) {}
+        syncMapFromState();
+        render();
+        break;
+      }
       case 'open-status':
         haptic('tick');
         layersTab = 'closures';
@@ -1783,6 +2286,7 @@
         break;
       case 'close-overlay':
         haptic('tick');
+        searchMode = 'navigate';
         activeOverlay = null;
         render();
         break;
@@ -1808,7 +2312,24 @@
         haptic('confirm');
         const kind = btn.getAttribute('data-kind');
         const id = btn.getAttribute('data-id');
+        const wasVia = searchMode === 'pickVia';
+        searchMode = 'navigate';
         activeOverlay = null;
+        if (wasVia) {
+          const item = catalog.items.find((it) => it.kind === kind && it.id === id);
+          if (item) {
+            send({
+              type: 'setViaStop',
+              viaStop: {
+                nodeId: item.routeNodeId,
+                label: item.name,
+                trailId: item.kind === 'trail' ? item.id : null,
+              },
+            });
+          }
+          render();
+          break;
+        }
         placeDetent = 'peek';
         send({ type: 'selectCatalogItem', kind, id });
         render();
@@ -1978,6 +2499,7 @@
         break;
       case 'locate':
         haptic('tick');
+        send({ type: 'locate' });
         if (window.SkiNavMap) window.SkiNavMap.locateGps();
         break;
       case 'layers-tab':
@@ -2082,6 +2604,7 @@
         return 'consumed';
       }
       if (activeOverlay === 'search' || activeOverlay === 'layers') {
+        if (activeOverlay === 'search') searchMode = 'navigate';
         activeOverlay = null;
         render();
         return 'consumed';
@@ -2107,7 +2630,7 @@
         applySettledPadding(true);
         return 'consumed';
       }
-      if (state && state.previewRoute) {
+      if (state && (state.previewRoute || state.previewTarget)) {
         send({ type: 'dismissPreview' });
         return 'consumed';
       }
@@ -2119,6 +2642,10 @@
       }
       if (state && state.inspectedFeature) {
         send({ type: 'dismissInspect' });
+        return 'consumed';
+      }
+      if (state && state.arrivalInfo) {
+        send({ type: 'dismissArrival' });
         return 'consumed';
       }
       return 'exit';

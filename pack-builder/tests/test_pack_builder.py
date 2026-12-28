@@ -233,6 +233,21 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             self.assertLess(layer_ids.index("route-alt-casing"), layer_ids.index("route-ski-casing"))
             self.assertGreater(layer_ids.index("route-alt-label"), layer_ids.index("route-lift-chevrons"))
             self.assertLess(layer_ids.index("route-alt-label"), ep_idx)
+            # v0.5.0 sources & layers: trail-slope, trails-groomed-casing, scrub-pin, cyan 3-layer GPS puck
+            self.assertIn("trail-slope", style["sources"])
+            self.assertIn("scrub-src", style["sources"])
+            for lid in ("trails-groomed-casing", "trails-slope-casing", "trails-slope-line", "scrub-halo", "scrub-pin", "gps-accuracy-halo", "gps-outer-ring", "gps-layer"):
+                self.assertIn(lid, layer_ids, f"Missing {lid} in {mode} style")
+            self.assertGreater(layer_ids.index("scrub-pin"), pin_idx)
+            self.assertLess(layer_ids.index("scrub-pin"), layer_ids.index("gps-accuracy-halo"))
+            expected_gps_color = "#22D3EE" if mode == "dark" else "#0891B2"
+            self.assertEqual(layers_by_id["gps-layer"]["paint"]["circle-color"], expected_gps_color)
+            self.assertEqual(layers_by_id["trails-slope-line"]["layout"]["visibility"], "none")
+            self.assertEqual(layers_by_id["trails-groomed-casing"]["layout"]["visibility"], "none")
+
+        slope_fc = json.loads((PACK_DIR / "map" / "trail_slope.geojson").read_text(encoding="utf-8"))
+        self.assertGreater(len(slope_fc["features"]), 500)
+        self.assertTrue(all(0 <= f["properties"]["deg"] <= 40 for f in slope_fc["features"]))
 
         # High-resolution z14 terrain profiles & curated trail attributes
         self.assertEqual(sum(1 for e in self.graph["edges"] if e["maxGradePct"] < e["avgGradePct"]), 0)

@@ -20,7 +20,7 @@ const DEFAULT_ASSETS_ROOT = path.resolve(REPO_ROOT, 'android', 'app', 'src', 'ma
 const DEFAULT_STATUS_URL = 'https://skinav-api.ko6lvm.org';
 const STATUS_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_UPSTREAM_BYTES = 2 * 1024 * 1024;
-const APP_VERSION = '0.4.2';
+const APP_VERSION = '0.5.0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
