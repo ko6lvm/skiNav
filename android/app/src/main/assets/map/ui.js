@@ -461,7 +461,7 @@
             <div class="sn-dir-fields">
               <button type="button" class="sn-dir-field is-btn" data-act="open-start-picker" aria-label="Change start point">
                 <span class="sn-dir-label">From</span>
-                <span class="sn-dir-value">${escHtml((state && state.customStartLabel) || r.startLabel || 'Auto (Day Lodge)')}</span>
+                <span class="sn-dir-value">${escHtml((state && state.customStartNodeId ? state.customStartLabel : r.startLabel) || (state && state.customStartLabel) || 'Auto (Day Lodge)')}</span>
                 ${I.chevronDown(16)}
               </button>
               <div class="sn-dir-field">

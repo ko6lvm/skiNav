@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Render 12 headless Chromium (SwiftShader WebGL2) golden screenshots of skiNav's
- * offline MapLibre GL JS assets (6 pure map snapshots + 6 full-UI snapshots),
- * enforcing zero external network requests and zero JS errors.
+ * Render 13 headless Chromium (SwiftShader WebGL2) golden screenshots of skiNav's
+ * offline MapLibre GL JS assets (6 pure map snapshots + 7 full-UI/3D checks),
+ * enforcing zero external network requests, zero JS errors, and zero 3D clipping.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -631,13 +631,78 @@ async function main() {
     await page.screenshot({ path: path.join(outDir, '12-ui-active-nav-dusk.png') });
     console.log('Saved 12-ui-active-nav-dusk.png');
 
+    // 14. 3D pitched East view (13) — reproduces user screenshot orientation (no clipping)
+    await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });
+    await waitForUiReady(page);
+    await page.evaluate(async () => {
+      window.SkiNavMap.setCamera({ center: [-120.0492, 38.4892], zoom: 12.8, pitch: 54, bearing: 110 });
+      await window.SkiNavMap.waitIdle();
+    });
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: path.join(outDir, '13-3d-pitched-east-no-clip.png') });
+    console.log('Saved 13-3d-pitched-east-no-clip.png');
+
+    // Verify 0% flat #242D3A snow-bg clipping across all 4 cardinal/diagonal pitched 3D views (ui=0)
+    await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=0`, { waitUntil: 'domcontentloaded' });
+    await waitForMapReady(page);
+    const clipChecks = await page.evaluate(async () => {
+      const sampleBgFraction = () => {
+        const glCanvas = document.querySelector('#map canvas');
+        if (!glCanvas) return 1;
+        const w = Math.min(224, glCanvas.width);
+        const h = Math.min(500, glCanvas.height);
+        const off = document.createElement('canvas');
+        off.width = w;
+        off.height = h;
+        const ctx = off.getContext('2d');
+        ctx.drawImage(glCanvas, 0, 0, w, h);
+        const yStart = Math.max(4, Math.floor(h * 0.02));
+        const yEnd = Math.max(yStart + 10, Math.floor(h * 0.14));
+        const img = ctx.getImageData(0, yStart, w, yEnd - yStart).data;
+        let bgCount = 0;
+        let total = 0;
+        for (let i = 0; i < img.length; i += 4) {
+          const r = img[i], g = img[i + 1], b = img[i + 2];
+          // Flat snow-bg in Dusk style is #242D3A = (36, 45, 58)
+          if (Math.abs(r - 36) <= 3 && Math.abs(g - 45) <= 3 && Math.abs(b - 58) <= 3) {
+            bgCount++;
+          }
+          total++;
+        }
+        return total > 0 ? bgCount / total : 1;
+      };
+      const cases = [
+        { name: 'center E b=110', center: [-120.0492, 38.4892], bearing: 110 },
+        { name: 'center S b=202', center: [-120.0492, 38.4892], bearing: 202 },
+        { name: 'center W b=290', center: [-120.0492, 38.4892], bearing: 290 },
+        { name: 'center N b=20', center: [-120.0492, 38.4892], bearing: 20 },
+        { name: 'SW corner b=202', center: [-120.070, 38.464], bearing: 202 },
+        { name: 'NE corner b=110', center: [-120.036, 38.503], bearing: 110 },
+      ];
+      window.SkiNavMap.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+      const out = [];
+      for (const c of cases) {
+        window.SkiNavMap.setCamera({ center: c.center, zoom: 12.8, pitch: 54, bearing: c.bearing });
+        await window.SkiNavMap.waitIdle();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        out.push({ name: c.name, bgFraction: Number(sampleBgFraction().toFixed(4)) });
+      }
+      return out;
+    });
+    for (const c of clipChecks) {
+      if (c.bgFraction >= 0.05) {
+        throw new Error(`3D pitched clipping detected at ${c.name}: flat snow-bg fraction ${(c.bgFraction * 100).toFixed(1)}% >= 5%`);
+      }
+    }
+    console.log('3D pitched no-clip checks passed:', JSON.stringify(clipChecks));
+
     if (externalRequests.length > 0) {
       throw new Error(`Offline violation! External requests: ${externalRequests.join(', ')}`);
     }
     if (errors.length > 0) {
       throw new Error(`Console/page errors:\n${errors.join('\n')}`);
     }
-    console.log('All 12 snapshots rendered cleanly with 0 external requests and 0 errors!');
+    console.log('All 13 snapshots rendered cleanly with 0 external requests and 0 errors!');
   } finally {
     await browser.close();
     server.close();

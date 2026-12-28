@@ -11,8 +11,8 @@ android {
         applicationId = "org.ko6lvm.skinav"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 7)
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.3.0"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 8)
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.3.1"
     }
 
     signingConfigs {

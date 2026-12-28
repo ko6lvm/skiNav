@@ -135,10 +135,15 @@
     return { closedLifts, closedTrails };
   }
 
+  const laTimeFmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Los_Angeles',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
   function formatHhMm(date) {
-    const h = String(date.getHours()).padStart(2, '0');
-    const m = String(date.getMinutes()).padStart(2, '0');
-    return `${h}:${m}`;
+    return laTimeFmt.format(date);
   }
 
   function getNodeLabel(nodeId) {
@@ -335,7 +340,13 @@
             : (prevStep && prevStep.action === 'BOARD_LIFT' ? 'EXIT_LIFT' : (i % 2 === 0 ? 'BEAR_LEFT' : 'BEAR_RIGHT'));
 
       const pt = geoCoords[0] || [nodesById.get(e.from).lon, nodesById.get(e.from).lat];
-      const stepTitle = e.kind === 'lift' ? `Ride ${e.name}` : e.kind === 'walk' ? e.name : `Ski ${e.name}`;
+      const stepTitle = e.kind === 'lift'
+        ? `Ride ${e.name}`
+        : e.kind === 'walk'
+          ? e.name
+          : action === 'EXIT_LIFT'
+            ? e.name
+            : `Ski ${e.name}`;
       if (prevStep && prevStep.title === stepTitle && e.kind !== 'lift' && prevStep.action !== 'BOARD_LIFT') {
         prevStep.distanceM += Number(e.lengthM || 0);
         prevStep.durationSec += edur;

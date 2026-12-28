@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_DEM_BOUNDS = [-120.146384, 38.410658, -119.970803, 38.582426]
+DEFAULT_DEM_BOUNDS = [-120.322166, 38.341756, -119.882913, 38.61677]
 
 
 def _make_style(
     mode: str,
     pack_id: str = "bear-valley",
     dem_bounds: list[float] | None = None,
-    dem_minzoom: int = 12,
+    dem_minzoom: int = 8,
     dem_maxzoom: int = 13,
 ) -> dict[str, Any]:
     is_dark = mode == "dark"
@@ -874,7 +874,7 @@ def build_styles(
     out_dir: Path,
     pack_id: str = "bear-valley",
     dem_bounds: list[float] | None = None,
-    dem_minzoom: int = 12,
+    dem_minzoom: int = 8,
     dem_maxzoom: int = 13,
 ) -> dict[str, int]:
     out_dir.mkdir(parents=True, exist_ok=True)

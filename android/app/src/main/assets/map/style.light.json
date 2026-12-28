@@ -18,13 +18,13 @@
         "/assets/packs/bear-valley/map/dem/{z}/{x}/{y}.png"
       ],
       "bounds": [
-        -120.146384,
-        38.410658,
-        -119.970803,
-        38.582426
+        -120.322166,
+        38.341756,
+        -119.882913,
+        38.61677
       ],
       "tileSize": 256,
-      "minzoom": 12,
+      "minzoom": 8,
       "maxzoom": 13,
       "encoding": "terrarium"
     },

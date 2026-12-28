@@ -1,4 +1,4 @@
-# skiNav (`org.ko6lvm.skinav`) — `v0.3.0` (`versionCode 7`)
+# skiNav (`org.ko6lvm.skinav`) — `v0.3.1` (`versionCode 8`)
 
 Offline-first, ski-aware turn-by-turn navigation for **Bear Valley Mountain Resort** (California), built to run **in tandem with Slopes** (zero vertical/speed/distance recording — lightweight `"Navigated Run: Point A → Point B"` cards only, active-nav-only foreground service).
 
@@ -18,7 +18,7 @@ skiNav/
 └── tools/
     ├── dev_preview.mjs          # Zero-dep local dev preview server (?mock=1)
     ├── test_search.mjs          # node:test suite for offline Bear Valley catalog & search
-    └── render_map_snapshots.mjs # Headless Chromium (SwiftShader) 12-snapshot offline visual regression check
+    └── render_map_snapshots.mjs # Headless Chromium (SwiftShader) 13-snapshot offline visual & 3D no-clip check
 ```
 
 There is no Electron desktop shell at this stage; Android renders the entire Google Maps-inspired Pure + Iris UI inside the single persistent offline `WebView` with a thin native Kotlin shell handling edge-to-edge system bars, `--android-inset-*` CSS injection, `OnBackPressedCallback`, API-30-guarded haptics, GPS/TTS/foreground-service lifecycle, and origin-checked `SkiNavBridge` messaging.
@@ -34,7 +34,7 @@ There is no Electron desktop shell at this stage; Android renders the entire Goo
   - **Layers & Resort Tools**: Tabbed overlay covering `Map` (`Auto | Day | Dusk`, `3D Terrain`, `Village Side`, `Lift queues`, `Voice cues`, Status Worker sync), `Closures` (manual overrides + `Clear Manual`), `History` (navigated runs), and `Flag` (field issue pins + RFC 7946 GeoJSON export).
 - **Offline Resort Pack & Vector Alpine Cartography** bundled in APK assets (`android/app/src/main/assets/`):
   - `9` active lifts (plus `83` real OSM pylons and `15` stations), `97` mapped runs (`19` official `Village Side` runs styled dashed and excluded by default), `3` terrain parks (`Cub`, `Kodiak`, `Rodeo` orange zone corridors with fixed non-crossing labels), `7` POIs, `100 ft` / `500 ft` imperial contours generated from smoothed `z13–z14` Terrarium DEM, vectorized **USGS NAIP-NDVI conifer forest canopy** (`+4 km` padding) + **granite cliffs** + carved **snow piste clearings** + OSM alpine resort boundary (`relation/16792393`), buildings, parking lots, roads, water, and landmarks.
-  - Quantized `z12–z13` Terrarium DEM pyramid (`26` tiles, `B & 0xF0`, horizon-padded `+5 km`) driving GPU `setTerrain` and GPU `hillshade` — zero pixelated raster-baked trails and zero checkerboard quilting.
+  - Quantized `z8–z13` Terrarium DEM pyramid (`116` tiles, `1 m` quantization `B = 0`, `5×4` `z12` footprint with `15 km` W / `10 km` E-S-N margin) driving GPU `setTerrain` and GPU `hillshade` — zero pixelated raster-baked trails, zero checkerboard quilting, and zero pitched-3D horizon clipping.
   - Unified offline `maplibre-gl@5.24.2` engine (`WebViewAssetLoader`, fail-closed `shouldInterceptRequest` + `ServiceWorkerControllerCompat` + `shouldOverrideUrlLoading` + CSP `'self'`, `allowFileAccess = false`, local Noto Sans PBF glyphs & 2× sprites) with smooth `2D ↔ 3D` pitch transitions (`0° ↔ 46°`) and persistent `selection-src` / `selection-halo` / `selection-pin` across theme reloads.
 - **Bear Valley-specific topology fixes** in [overrides.json](pack-builder/resorts/bear-valley/overrides.json):
   - Excludes abandoned OSM `Cub` (`way 258027230`); reverses inverted `Lil' Cub` carpet (`way 1565059116`).
@@ -75,7 +75,7 @@ The default Status Worker URL is **`https://skinav-api.ko6lvm.org`** (editable i
 
 ## Firebase App Distribution & Signed Releases (GitHub Actions)
 
-[ci.yml](.github/workflows/ci.yml) builds and tests the pack, worker, WebView search/CSS checks, `:core` pure-JVM suite, 12 headless Chromium golden snapshots (`skinav-map-snapshots`), and Android Debug/Release builds (`applicationId = "org.ko6lvm.skinav"`). Configure these repository secrets/vars in `ko6lvm/skiNav` → **Settings → Secrets and variables → Actions**:
+[ci.yml](.github/workflows/ci.yml) builds and tests the pack, worker, WebView search/CSS checks, `:core` pure-JVM suite, 13 headless Chromium golden snapshots (`skinav-map-snapshots`), and Android Debug/Release builds (`applicationId = "org.ko6lvm.skinav"`). Configure these repository secrets/vars in `ko6lvm/skiNav` → **Settings → Secrets and variables → Actions**:
 
 - **Firebase App Distribution** (skips cleanly until set):
   - Secret `FIREBASE_APP_ID` — Firebase Android app ID (`1:...:android:...`) registered for `org.ko6lvm.skinav`
@@ -102,4 +102,4 @@ node --test tools/test_search.mjs
 cd android && ./gradlew -PenableAndroid=false :core:test --no-daemon --max-workers=2 --console=plain
 ```
 
-Full Android APK builds and headless Chromium visual checks (`12` golden PNGs — `6` pure map + `6` full UI — uploaded as `skinav-map-snapshots`) run in [ci.yml](.github/workflows/ci.yml) (Java 21 + Android SDK API 36 + Playwright SwiftShader).
+Full Android APK builds and headless Chromium visual checks (`13` golden PNGs — `6` pure map + `6` full UI + `1` pitched-3D no-clip check — uploaded as `skinav-map-snapshots`) run in [ci.yml](.github/workflows/ci.yml) (Java 21 + Android SDK API 36 + Playwright SwiftShader).

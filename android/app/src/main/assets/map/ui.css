@@ -605,6 +605,12 @@ textarea {
   color: var(--text-muted);
 }
 
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
 .sn-tabs {
   display: flex;
   align-items: center;

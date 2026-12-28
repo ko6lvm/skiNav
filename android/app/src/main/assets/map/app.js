@@ -322,7 +322,7 @@
       pitch: is3d ? DEFAULT_CAMERA.pitch3d : 0,
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
-      maxPitch: 56,
+      maxPitch: 54,
       renderWorldCopies: false,
       transformConstrain: constrainCamera,
       attributionControl: false,

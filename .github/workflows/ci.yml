@@ -67,7 +67,7 @@ jobs:
           npm --prefix /tmp/pw install --no-save playwright@1.66.1
           /tmp/pw/node_modules/.bin/playwright install chromium
           /tmp/pw/node_modules/.bin/playwright install-deps chromium
-      - name: Render 12 golden map & UI snapshots (offline check)
+      - name: Render 13 golden map & UI snapshots (offline check)
         env:
           NODE_PATH: /tmp/pw/node_modules
         run: node tools/render_map_snapshots.mjs

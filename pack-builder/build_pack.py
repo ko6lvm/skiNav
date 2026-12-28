@@ -92,7 +92,7 @@ def main() -> int:
         cam_bounds,
         cache_dir=cache_dir,
         out_dem_dir=map_dir / "dem",
-        quant_mask=0xF0,
+        quant_mask=0x00,
         refresh=args.refresh,
     )
     contours = generate_highres_contours(

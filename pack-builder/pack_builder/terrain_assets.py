@@ -72,10 +72,10 @@ def build_dem_pyramid(
     camera_bounds: dict[str, float],
     cache_dir: Path,
     out_dem_dir: Path,
-    quant_mask: int = 0xF0,
+    quant_mask: int = 0x00,
     refresh: bool = False,
 ) -> tuple[dict[str, Any], DemGrid]:
-    """Build quantized z12-z13 Terrarium PNG pyramid over ext_5km + smoothed ext_4km DemGrid."""
+    """Build quantized z8-z13 Terrarium PNG pyramid (5x4 z12 footprint) + smoothed ext_4km DemGrid."""
     raw_cache = cache_dir / "terrarium"
     if out_dem_dir.exists():
         shutil.rmtree(out_dem_dir)
@@ -83,15 +83,30 @@ def build_dem_pyramid(
 
     ext_2km = _expand_bbox_m(camera_bounds, 2000.0)
     ext_4km = _expand_bbox_m(camera_bounds, 4000.0)
-    ext_5km = _expand_bbox_m(camera_bounds, 5000.0)
+    mid_lat = 0.5 * (camera_bounds["south"] + camera_bounds["north"])
+    mx = 111320.0 * math.cos(math.radians(mid_lat))
+    my = 110540.0
+    # Wide pitched-3D DEM horizon footprint: 15 km W (canyon sightline), 10 km E/S/N
+    ext_dem = {
+        "south": camera_bounds["south"] - 10000.0 / my,
+        "west": camera_bounds["west"] - 15000.0 / mx,
+        "north": camera_bounds["north"] + 10000.0 / my,
+        "east": camera_bounds["east"] + 10000.0 / mx,
+    }
+
+    z12_tiles = _tile_range_for_bbox(ext_dem, 12)
+    tile_bounds = _tile_bounds_lonlat(z12_tiles, 12)
+    tb_dict = {
+        "west": tile_bounds[0],
+        "south": tile_bounds[1],
+        "east": tile_bounds[2],
+        "north": tile_bounds[3],
+    }
 
     bundle_plan: list[tuple[int, int, int]] = []
-    z12_tiles = _tile_range_for_bbox(ext_5km, 12)
-    z13_tiles = _tile_range_for_bbox(ext_5km, 13)
-    for tx, ty in z12_tiles:
-        bundle_plan.append((12, tx, ty))
-    for tx, ty in z13_tiles:
-        bundle_plan.append((13, tx, ty))
+    for z in range(8, 14):
+        for tx, ty in _tile_range_for_bbox(tb_dict, z):
+            bundle_plan.append((z, tx, ty))
 
     z14_plan: list[tuple[int, int, int]] = [
         (14, tx, ty) for tx, ty in _tile_range_for_bbox(ext_2km, 14)
@@ -102,7 +117,7 @@ def build_dem_pyramid(
         p = _download_raw_terrarium(z, tx, ty, raw_cache, refresh=refresh)
         return z, tx, ty, p
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(fetch_one, bundle_plan + z14_plan))
 
     total_bytes = 0
@@ -114,11 +129,11 @@ def build_dem_pyramid(
             z13_imgs[(tx, ty)] = img.load()
         elif z == 14:
             z14_imgs[(tx, ty)] = img.load()
-            # Keep z14 cached strictly for contour/slope mosaic generation (bundle z12-z13)
+            # Keep z14 cached strictly for contour/slope mosaic generation (bundle z8-z13)
             continue
         if quant_mask != 0xFF:
             r_ch, g_ch, b_ch = img.split()
-            b_q = b_ch.point(lambda v: v & quant_mask)
+            b_q = Image.new("L", img.size, 0) if quant_mask == 0x00 else b_ch.point(lambda v: v & quant_mask)
             img = Image.merge("RGB", (r_ch, g_ch, b_q))
         dst = out_dem_dir / str(z) / str(tx) / f"{ty}.png"
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -182,15 +197,14 @@ def build_dem_pyramid(
                 (tmp_grid[rm][c] + 2.0 * tmp_grid[r][c] + tmp_grid[rp][c]) * 0.25, 2
             )
 
-    tile_bounds = _tile_bounds_lonlat(z13_tiles, 13)
     mosaic_dem = DemGrid(south, west, north, east, rows, cols, smooth_grid)
     meta = {
-        "minZoom": 12,
+        "minZoom": 8,
         "maxZoom": 13,
         "tileCount": len(bundle_plan),
         "totalBytes": total_bytes,
         "quantMask": f"0x{quant_mask:02X}",
-        "bounds": ext_5km,
+        "bounds": ext_dem,
         "highResBounds": ext_4km,
         "tileBounds": tile_bounds,
     }
@@ -748,7 +762,7 @@ def build_resort_boundary_and_context(
     dem_mosaic: DemGrid,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build resort_boundary.geojson (line + inverted OOB dim mask) and context.geojson."""
-    outer = _expand_bbox_m(camera_bounds, 6000.0)
+    outer = _expand_bbox_m(camera_bounds, 90000.0)
     boundary_rings = parsed_osm.get("resort_boundary", [])
     if not boundary_rings:
         boundary_rings = [[

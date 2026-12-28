@@ -143,13 +143,14 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             fc = json.loads((PACK_DIR / "map" / fname).read_text(encoding="utf-8"))
             self.assertGreater(len(fc["features"]), 0, f"Empty GeoJSON {fname}")
 
-        # Quantized z12-z13 DEM pyramid matching style bounds & maxzoom
+        # Quantized z8-z13 DEM pyramid matching style bounds & zooms (zero pitched-3D clipping)
         dem_dir = PACK_DIR / "map" / "dem"
-        for z in ("12", "13"):
-            tiles = list((dem_dir / z).rglob("*.png"))
+        for z in range(8, 14):
+            tiles = list((dem_dir / str(z)).rglob("*.png"))
             self.assertGreater(len(tiles), 0, f"Missing DEM tiles for z{z}")
-        self.assertEqual(self.manifest["demPyramid"]["minZoom"], 12)
+        self.assertEqual(self.manifest["demPyramid"]["minZoom"], 8)
         self.assertEqual(self.manifest["demPyramid"]["maxZoom"], 13)
+        self.assertEqual(self.manifest["demPyramid"]["quantMask"], "0x00")
         expected_bounds = self.manifest["demPyramid"]["tileBounds"]
         tb_dict = {
             "west": expected_bounds[0],
@@ -157,7 +158,7 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             "east": expected_bounds[2],
             "north": expected_bounds[3],
         }
-        for z in (12, 13):
+        for z in range(8, 14):
             for tx, ty in _tile_range_for_bbox(tb_dict, z):
                 tile_file = dem_dir / str(z) / str(tx) / f"{ty}.png"
                 self.assertTrue(tile_file.is_file(), f"Missing bundled DEM tile for tileBounds: {z}/{tx}/{ty}.png")
@@ -206,7 +207,7 @@ class BearValleyPackIntegrationTests(unittest.TestCase):
             style = json.loads((web_map / f"style.{mode}.json").read_text(encoding="utf-8"))
             self.assertEqual(style["terrain"]["source"], "dem")
             self.assertEqual(style["sources"]["dem"]["bounds"], expected_bounds)
-            self.assertEqual(style["sources"]["dem"]["minzoom"], 12)
+            self.assertEqual(style["sources"]["dem"]["minzoom"], 8)
             self.assertEqual(style["sources"]["dem"]["maxzoom"], 13)
             self.assertIn("selection-src", style["sources"])
             self.assertEqual(style["sources"]["selection-src"]["type"], "geojson")
