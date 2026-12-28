@@ -1,4 +1,4 @@
-# skiNav (`org.ko6lvm.skinav`) — `v0.3.1` (`versionCode 8`)
+# skiNav (`org.ko6lvm.skinav`) — `v0.3.2` (`versionCode 9`)
 
 Offline-first, ski-aware turn-by-turn navigation for **Bear Valley Mountain Resort** (California), built to run **in tandem with Slopes** (zero vertical/speed/distance recording — lightweight `"Navigated Run: Point A → Point B"` cards only, active-nav-only foreground service).
 
@@ -43,6 +43,7 @@ There is no Electron desktop shell at this stage; Android renders the entire Goo
   - Explicit `Grizzly` unload → `Lodge Run` transfer so skiers aren't routed endlessly back into Grizzly Bowl.
   - Official difficulty corrections (`Bronco`, `Lower Snow Valley`, `East Ridge` → `black`) + OSM→Icecoast spelling aliases.
   - Geometric crossing splitting (e.g., `Pipeline × Oopla`) and upside-down Day Lodge drop-in connectors.
+  - Ski-aware Dijkstra routing shared between Android `:core` (`SkiRouter.kt`), Web PWA (`web_bridge.js`), and `?mock=1` preview (`mock_bridge.js`): `+60 s` lift boarding/unloading overhead, `+300 s` pass-through penalty on magic carpets / tiny lifts (`< 15 m` vert) unless explicitly targeted, and grade-aware `walk` / `connector` speeds.
 - **Live closures + offline resilience**: Manual 1-tap Open/Closed toggles persist for the day (auto-reset next morning). Optional Cloudflare Worker syncs **Icecoast** (`api.icecoast.us/api/v1`) every `15 min` (`$0` free tier, `1,000 req/mo`); remote closures expire automatically after `12 h` or on a new calendar day.
 
 ## Self-Hosted Web App / PWA
@@ -108,12 +109,12 @@ cd pack-builder && python3 -m unittest discover -s tests -v
 # 2. Cloudflare Worker (4 test cases in status-worker/test/normalize.test.js)
 cd status-worker && npm run check && npm test
 
-# 3. WebView & web PWA JS syntax, unit tests (search: 8, web server/bridge: 3), and CSS restraint check
+# 3. WebView & web PWA JS syntax, unit tests (search: 8, web server/bridge: 4), and CSS restraint check
 for f in web/*.mjs web/*.js android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
 node --test tools/test_search.mjs tools/test_web_server.mjs
 ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css web/web.css
 
-# 4. Android pure-JVM :core (5 suites / 17 @Test cases; runs in CI)
+# 4. Android pure-JVM :core (5 suites / 18 @Test cases; runs in CI)
 cd android && ./gradlew -PenableAndroid=false :core:test --no-daemon --max-workers=2 --console=plain
 ```
 

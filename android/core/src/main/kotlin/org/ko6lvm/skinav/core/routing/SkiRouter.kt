@@ -87,6 +87,10 @@ data class SkiRoute(
 )
 
 object SkiRouter {
+    private const val LIFT_BOARDING_OVERHEAD_SEC = 60.0
+    private const val TINY_LIFT_PASSTHROUGH_PENALTY_SEC = 300.0
+    private const val TINY_LIFT_MIN_VERTICAL_M = 15.0
+
     private data class PQItem(val nodeId: String, val cost: Double, val realSec: Double)
 
     fun resolveDefaultStart(
@@ -159,7 +163,7 @@ object SkiRouter {
             for (e in graph.outgoing[cur.nodeId].orEmpty()) {
                 if (!isEdgeAllowed(e, prefs, status)) continue
                 val realSec = estimateEdgeSec(e, prefs.crowdLevel)
-                val weighted = edgeCost(e, realSec, prefs.priority)
+                val weighted = edgeCost(graph, e, realSec, prefs.priority, destinationNodeId)
                 val nextCost = cur.cost + weighted
                 if (nextCost < (bestCost[e.to] ?: Double.POSITIVE_INFINITY)) {
                     bestCost[e.to] = nextCost
@@ -238,8 +242,22 @@ object SkiRouter {
 
     fun estimateEdgeSec(edge: GraphEdge, crowdLevel: CrowdLevel): Double = when (edge.kind) {
         EdgeKind.LIFT -> (edge.durationSec ?: (edge.lengthM / 2.2)) + crowdLevel.waitSec
-        EdgeKind.WALK -> max(5.0, edge.lengthM / 1.2)
-        EdgeKind.CONNECTOR -> max(2.0, edge.lengthM / 6.0)
+        EdgeKind.WALK -> {
+            val speed = when {
+                edge.eleDeltaM <= -1.0 -> 2.0
+                edge.eleDeltaM <= 0.5 -> 1.5
+                else -> 1.1
+            }
+            max(5.0, edge.lengthM / speed)
+        }
+        EdgeKind.CONNECTOR -> {
+            val speed = when {
+                edge.eleDeltaM <= -1.0 -> 4.0
+                edge.eleDeltaM <= 0.5 -> 2.2
+                else -> 1.4
+            }
+            max(4.0, edge.lengthM / speed)
+        }
         EdgeKind.TRAIL, EdgeKind.BOWL_CONNECTOR -> {
             val speed = when (edge.difficulty ?: Difficulty.BLUE) {
                 Difficulty.GREEN -> 5.5
@@ -251,8 +269,24 @@ object SkiRouter {
         }
     }
 
-    private fun edgeCost(edge: GraphEdge, realSec: Double, priority: RoutePriority): Double {
-        val base = max(0.5, realSec)
+    private fun edgeCost(
+        graph: ResortGraph,
+        edge: GraphEdge,
+        realSec: Double,
+        priority: RoutePriority,
+        destinationNodeId: String,
+    ): Double {
+        var base = max(0.5, realSec)
+        if (edge.kind == EdgeKind.LIFT) {
+            base += LIFT_BOARDING_OVERHEAD_SEC
+            val lift = edge.liftId?.let { graph.lifts[it] }
+            if (lift != null &&
+                (lift.type == LiftType.MAGIC_CARPET || lift.verticalM < TINY_LIFT_MIN_VERTICAL_M) &&
+                destinationNodeId != lift.topNodeId
+            ) {
+                base += TINY_LIFT_PASSTHROUGH_PENALTY_SEC
+            }
+        }
         return when (priority) {
             RoutePriority.FASTEST -> base
             RoutePriority.FEWEST_LIFTS -> if (edge.kind == EdgeKind.LIFT) base + 900.0 else base

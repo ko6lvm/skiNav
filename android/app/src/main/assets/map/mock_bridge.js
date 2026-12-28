@@ -190,40 +190,72 @@
     return poisById.has('poi:day-lodge') ? 'poi:day-lodge' : (graph && graph.nodes[0] ? graph.nodes[0].id : null);
   }
 
+  const LIFT_BOARDING_OVERHEAD_SEC = 60;
+  const TINY_LIFT_PASSTHROUGH_PENALTY_SEC = 300;
+  const TINY_LIFT_MIN_VERTICAL_M = 15;
+  const TRAIL_SPEED_MPS = { green: 5.5, blue: 8.5, black: 7.5, double_black: 6.0 };
+  const EASIEST_MULT = { green: 1.0, blue: 1.9, black: 4.5, double_black: 8.5 };
+
   function edgeDurationSec(edge) {
     if (edge.kind === 'lift') {
       const wait = CROWD_WAIT_SEC[appState.prefs.crowdLevel] || 0;
       return (Number(edge.durationSec) || edge.lengthM / 2.2) + wait;
     }
-    if (edge.kind === 'walk') return edge.lengthM / 1.1;
-    const diff = edge.difficulty || 'blue';
-    const speed = diff === 'green' ? 6.0 : diff === 'blue' ? 8.2 : diff === 'black' ? 9.2 : 8.5;
+    if (edge.kind === 'walk') {
+      const dEle = Number(edge.eleDeltaM || 0);
+      const speed = dEle <= -1.0 ? 2.0 : dEle <= 0.5 ? 1.5 : 1.1;
+      return Math.max(5, edge.lengthM / speed);
+    }
+    if (edge.kind === 'connector') {
+      const dEle = Number(edge.eleDeltaM || 0);
+      const speed = dEle <= -1.0 ? 4.0 : dEle <= 0.5 ? 2.2 : 1.4;
+      return Math.max(4, edge.lengthM / speed);
+    }
+    const speed = TRAIL_SPEED_MPS[edge.difficulty || 'blue'] || 8.5;
     return Math.max(4, edge.lengthM / speed);
   }
 
-  function edgeWeight(edge, closedLifts, closedTrails) {
-    const key = edge.statusKey || '';
-    if (edge.kind === 'lift' && closedLifts.has(key)) return Infinity;
-    if ((edge.kind === 'trail' || edge.kind === 'bowl_connector') && closedTrails.has(key)) return Infinity;
-
+  function edgeWeight(edge, closedLifts, closedTrails, destNodeId) {
     const p = appState.prefs;
-    const maxRank = DIFF_RANK[p.maxDifficulty] || 4;
-    if (edge.kind === 'trail' || edge.kind === 'bowl_connector') {
-      const eRank = DIFF_RANK[edge.difficulty || 'blue'] || 2;
-      if (eRank > maxRank) return Infinity;
-      if (p.avoidMoguls && edge.isMogul) return Infinity;
-      if (p.avoidGlades && edge.isGlade) return Infinity;
-      if (p.avoidBowls && edge.isBowl) return Infinity;
-      if (!p.allowVillageSide && edge.isVillageSide) return Infinity;
+    if (!p.allowVillageSide && edge.isVillageSide) return Infinity;
+    if (edge.kind === 'lift') {
+      const key = edge.statusKey || edge.liftId || '';
+      if (key && closedLifts.has(key)) return Infinity;
     }
 
-    let cost = edgeDurationSec(edge);
-    if (p.priority === 'FEWEST_LIFTS' && edge.kind === 'lift') cost += 900;
-    if (p.priority === 'EASIEST' && edge.difficulty) {
-      cost *= (DIFF_RANK[edge.difficulty] || 2) * 0.7 + 0.5;
+    const maxRank = DIFF_RANK[p.maxDifficulty] || 4;
+    if (edge.kind === 'trail' || edge.kind === 'bowl_connector' || edge.kind === 'connector') {
+      if (edge.difficulty && (DIFF_RANK[edge.difficulty] || 0) > maxRank) return Infinity;
+      if (edge.kind === 'trail' || edge.kind === 'bowl_connector') {
+        const key = edge.statusKey || edge.trailId || '';
+        if (key && closedTrails.has(key)) return Infinity;
+        if (p.avoidMoguls && edge.isMogul) return Infinity;
+        if (p.avoidGlades && edge.isGlade) return Infinity;
+        if (p.avoidBowls && edge.isBowl) return Infinity;
+      }
     }
-    if (edge.kind === 'walk') cost *= 1.35;
-    return cost;
+
+    let base = Math.max(0.5, edgeDurationSec(edge));
+    if (edge.kind === 'lift') {
+      base += LIFT_BOARDING_OVERHEAD_SEC;
+      const lift = edge.liftId ? liftsById.get(edge.liftId) : null;
+      if (
+        lift &&
+        (lift.type === 'magic_carpet' || Number(lift.verticalM || 0) < TINY_LIFT_MIN_VERTICAL_M) &&
+        destNodeId !== lift.topNodeId
+      ) {
+        base += TINY_LIFT_PASSTHROUGH_PENALTY_SEC;
+      }
+    }
+
+    if (p.priority === 'FEWEST_LIFTS') {
+      return edge.kind === 'lift' ? base + 900 : base;
+    }
+    if (p.priority === 'EASIEST') {
+      if (edge.kind === 'lift' || edge.kind === 'walk') return base;
+      return base * (EASIEST_MULT[edge.difficulty || 'blue'] || 1.9);
+    }
+    return base;
   }
 
   function computeRoute(destNodeId, destLabel, overrideStartId) {
@@ -246,7 +278,7 @@
       const edges = outgoing.get(u) || [];
       for (const e of edges) {
         if (visited.has(e.to)) continue;
-        const w = edgeWeight(e, closedLifts, closedTrails);
+        const w = edgeWeight(e, closedLifts, closedTrails, destNodeId);
         if (!Number.isFinite(w)) continue;
         const nd = d + w;
         if (nd < (dist.get(e.to) ?? Infinity)) {

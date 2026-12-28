@@ -1,6 +1,7 @@
 package org.ko6lvm.skinav.core
 
 import org.ko6lvm.skinav.core.model.Difficulty
+import org.ko6lvm.skinav.core.model.LiftType
 import org.ko6lvm.skinav.core.pack.ResortPackLoader
 import org.ko6lvm.skinav.core.routing.*
 import org.ko6lvm.skinav.core.status.ManualOverride
@@ -106,6 +107,64 @@ class BearValleyPackIntegrationTest {
         for (park in graph.terrainParks.values) {
             val route = SkiRouter.findRoute(graph, lodge, park.accessNodeId, RoutePreferences(), openStatus, wed11am)
             assertNotNull(route, "Expected route from Day Lodge to ${park.name}")
+        }
+    }
+
+    @Test
+    fun dayLodgeRoutesSkipTinyMagicCarpets() {
+        val lodge = graph.manifest.primaryLodgePoiId
+        val tinyLiftIds = graph.lifts.values
+            .filter { it.type == LiftType.MAGIC_CARPET || it.verticalM < 15.0 }
+            .map { it.id }
+            .toSet()
+        assertTrue("lil-cub" in tinyLiftIds)
+        assertTrue("panda" in tinyLiftIds)
+
+        val mainTargets = buildList {
+            for (trail in graph.trails.values) add("trail:${trail.name}" to trail.topNodeId)
+            for (park in graph.terrainParks.values) add("park:${park.name}" to park.accessNodeId)
+            for (lift in graph.lifts.values) {
+                if (lift.id in tinyLiftIds) continue
+                add("lift-base:${lift.name}" to lift.baseNodeId)
+                add("lift-top:${lift.name}" to lift.topNodeId)
+            }
+        }
+
+        for (priority in RoutePriority.entries) {
+            val prefs = RoutePreferences(priority = priority)
+            for ((label, destNodeId) in mainTargets) {
+                val route = SkiRouter.findRoute(graph, lodge, destNodeId, prefs, openStatus, wed11am) ?: continue
+                val usedLifts = route.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }
+                val unwanted = usedLifts.filter { it in tinyLiftIds }
+                assertTrue(
+                    unwanted.isEmpty(),
+                    "Expected $priority route from Day Lodge to $label to skip tiny lifts, got $unwanted",
+                )
+            }
+        }
+
+        val mustReach = listOf(
+            "Rodeo" to graph.trails.getValue("rodeo").topNodeId,
+            "Super Cub Base" to graph.lifts.getValue("super-cub").baseNodeId,
+            "Super Cub Top" to graph.lifts.getValue("super-cub").topNodeId,
+            "Koala Base" to graph.lifts.getValue("koala").baseNodeId,
+            "Koala Top" to graph.lifts.getValue("koala").topNodeId,
+            "Kodiak Park" to graph.terrainParks.getValue("park:kodiak-park").accessNodeId,
+            "Rodeo Park" to graph.terrainParks.getValue("park:rodeo-park").accessNodeId,
+        )
+        for ((label, destNodeId) in mustReach) {
+            val route = SkiRouter.findRoute(graph, lodge, destNodeId, RoutePreferences(), openStatus, wed11am)
+            assertNotNull(route, "Expected route from Day Lodge to $label")
+            val usedLifts = route.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }
+            assertTrue(usedLifts.none { it in tinyLiftIds }, "Unexpected tiny lift in route to $label: $usedLifts")
+        }
+
+        for (carpetId in listOf("lil-cub", "panda")) {
+            val carpetTop = graph.lifts.getValue(carpetId).topNodeId
+            val route = SkiRouter.findRoute(graph, lodge, carpetTop, RoutePreferences(), openStatus, wed11am)
+            assertNotNull(route, "Expected explicit route to $carpetId top")
+            val usedLifts = route.edgeIds.mapNotNull { graph.edgesById[it]?.liftId }
+            assertTrue(carpetId in usedLifts, "Expected explicit route to $carpetId top to ride $carpetId, got $usedLifts")
         }
     }
 }

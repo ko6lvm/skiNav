@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createWebServer, validateUpstreamBaseUrl } from '../web/server.mjs';
 
 const require = createRequire(import.meta.url);
-const { mergeStatus, parseWorkerStatusJson, computeClosingInfo } = require('../web/web_bridge.js');
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const { mergeStatus, parseWorkerStatusJson, computeClosingInfo, findShortestEdgePath } = require('../web/web_bridge.js');
 
 function httpGetRaw(url, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -187,4 +191,67 @@ test('web_bridge StatusMerger matches Kotlin freshness and same-day manual overr
   assert.equal(sunClock.closeTimeLocal, '16:00');
   assert.equal(sunClock.arrivalLocal, '12:10');
   assert.equal(sunClock.minutesUntilClose, 230);
+});
+
+test('web_bridge router skips tiny magic-carpet detours from Day Lodge while allowing explicit carpet destinations', () => {
+  const graphPath = path.resolve(__dirname, '..', 'android', 'app', 'src', 'main', 'assets', 'packs', 'bear-valley', 'graph.json');
+  const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+  const tinyLiftIds = new Set(
+    graph.lifts
+      .filter((l) => l.type === 'magic_carpet' || Number(l.verticalM || 0) < 15)
+      .map((l) => l.id),
+  );
+  assert.ok(tinyLiftIds.has('lil-cub'));
+  assert.ok(tinyLiftIds.has('panda'));
+
+  const targets = [
+    ...graph.trails.map((t) => [`trail:${t.name}`, t.topNodeId]),
+    ...graph.terrainParks.map((p) => [`park:${p.name}`, p.accessNodeId]),
+    ...graph.lifts.filter((l) => !tinyLiftIds.has(l.id)).flatMap((l) => [
+      [`lift-base:${l.name}`, l.baseNodeId],
+      [`lift-top:${l.name}`, l.topNodeId],
+    ]),
+  ];
+
+  for (const priority of ['FASTEST', 'FEWEST_LIFTS', 'EASIEST']) {
+    const prefs = { maxDifficulty: 'double_black', priority, crowdLevel: 'QUIET', allowVillageSide: false };
+    for (const [label, destNodeId] of targets) {
+      const edgePath = findShortestEdgePath(graph, 'poi:day-lodge', destNodeId, prefs);
+      if (!edgePath) continue;
+      const usedLifts = edgePath.filter((e) => e.kind === 'lift').map((e) => e.liftId);
+      const unwanted = usedLifts.filter((id) => tinyLiftIds.has(id));
+      assert.deepEqual(unwanted, [], `expected ${priority} route to ${label} to skip tiny lifts, got ${usedLifts.join(', ')}`);
+    }
+  }
+
+  const rodeo = graph.trails.find((t) => t.id === 'rodeo');
+  const rodeoPark = graph.terrainParks.find((p) => p.id === 'park:rodeo-park');
+  for (const [label, destNodeId] of [
+    ['Rodeo', rodeo.topNodeId],
+    ['Super Cub Base', 'lift:super-cub:base'],
+    ['Koala Base', 'lift:koala:base'],
+    ['Rodeo Park', rodeoPark.accessNodeId],
+  ]) {
+    const edgePath = findShortestEdgePath(graph, 'poi:day-lodge', destNodeId, {
+      maxDifficulty: 'double_black',
+      priority: 'FASTEST',
+      crowdLevel: 'QUIET',
+      allowVillageSide: false,
+    });
+    assert.ok(edgePath, `expected route from Day Lodge to ${label}`);
+    const usedLifts = edgePath.filter((e) => e.kind === 'lift').map((e) => e.liftId);
+    assert.ok(usedLifts.every((id) => !tinyLiftIds.has(id)), `unexpected tiny lift in route to ${label}: ${usedLifts}`);
+  }
+
+  for (const carpetId of ['lil-cub', 'panda']) {
+    const edgePath = findShortestEdgePath(graph, 'poi:day-lodge', `lift:${carpetId}:top`, {
+      maxDifficulty: 'double_black',
+      priority: 'FASTEST',
+      crowdLevel: 'QUIET',
+      allowVillageSide: false,
+    });
+    assert.ok(edgePath, `expected explicit route to ${carpetId} top`);
+    const usedLifts = edgePath.filter((e) => e.kind === 'lift').map((e) => e.liftId);
+    assert.ok(usedLifts.includes(carpetId), `expected explicit route to ${carpetId} top to ride ${carpetId}`);
+  }
 });
