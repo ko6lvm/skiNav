@@ -2696,6 +2696,7 @@
         break;
       }
       case 'haptic':
+      case 'setCanGoBack':
       case 'error':
       case 'contextLost':
       case 'cameraState':

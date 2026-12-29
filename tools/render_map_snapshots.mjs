@@ -691,12 +691,52 @@ async function main() {
     await page.screenshot({ path: path.join(outDir, '12-ui-active-nav-dusk.png'), timeout: 60000 });
     console.log('Saved 12-ui-active-nav-dusk.png');
 
-    // Verify Layers Map tab exposes the 3 Trail color buttons (Difficulty | Steepness | Groomed)
-    const trailColorCheck = await page.evaluate(() => {
+    // Verify Layers Map tab exposes the 3 Trail color buttons (Difficulty | Steepness | Groomed),
+    // ?snapshot=1 reduced motion gate, persistent 3-slot DOM layers, and onBackGesture lifecycle
+    const motionAndLayerCheck = await page.evaluate(() => {
+      const uiRoot = document.getElementById('ui-root');
+      const hasSlots = Boolean(
+        uiRoot &&
+        uiRoot.querySelector('#sn-stage-layer') &&
+        uiRoot.querySelector('#sn-overlay-layer') &&
+        uiRoot.querySelector('#sn-toast-layer'),
+      );
+      const dataMotion = document.documentElement.getAttribute('data-motion');
       window.SkiNavUI.openStateForTest('layers', { tab: 'map' });
-      const buttons = Array.from(document.querySelectorAll('[data-act="set-trail-color"]'));
-      return buttons.map((b) => b.textContent.trim());
+      const buttons = Array.from(document.querySelectorAll('[data-act="set-trail-color"]'))
+        .map((b) => b.textContent.trim());
+      const hasBackApi = typeof window.SkiNavUI.onBackGesture === 'function';
+      const backStart = hasBackApi ? window.SkiNavUI.onBackGesture('start', 0, 'left') : null;
+      const backProg = hasBackApi ? window.SkiNavUI.onBackGesture('progress', 0.4, 'left') : null;
+      const backCancel = hasBackApi ? window.SkiNavUI.onBackGesture('cancel', 0, 'left') : null;
+      const overlayStillOpen = Boolean(document.querySelector('.sn-overlay[data-overlay="layers"]'));
+      const backCommit = hasBackApi ? window.SkiNavUI.onBackGesture('commit', 1, 'left') : null;
+      const overlayClosed = !document.querySelector('.sn-overlay[data-overlay="layers"]');
+      return {
+        hasSlots,
+        dataMotion,
+        buttons,
+        hasBackApi,
+        backStart,
+        backProg,
+        backCancel,
+        overlayStillOpen,
+        backCommit,
+        overlayClosed,
+      };
     });
+    if (motionAndLayerCheck.dataMotion !== 'reduced' || !motionAndLayerCheck.hasSlots) {
+      throw new Error(`Motion/slot check failed: ${JSON.stringify(motionAndLayerCheck)}`);
+    }
+    if (
+      !motionAndLayerCheck.hasBackApi ||
+      !motionAndLayerCheck.overlayStillOpen ||
+      motionAndLayerCheck.backCommit !== 'consumed' ||
+      !motionAndLayerCheck.overlayClosed
+    ) {
+      throw new Error(`onBackGesture lifecycle check failed: ${JSON.stringify(motionAndLayerCheck)}`);
+    }
+    const trailColorCheck = motionAndLayerCheck.buttons;
     if (
       trailColorCheck.length !== 3 ||
       !trailColorCheck.includes('Difficulty') ||
@@ -705,7 +745,7 @@ async function main() {
     ) {
       throw new Error(`Layers Map tab Trail color buttons invalid: ${JSON.stringify(trailColorCheck)}`);
     }
-    console.log('Verified Layers Map tab Trail color buttons:', JSON.stringify(trailColorCheck));
+    console.log('Verified motion slots, onBackGesture lifecycle, and Trail color buttons:', JSON.stringify(trailColorCheck));
 
     // 14. 3D pitched East view (13) — reproduces user screenshot orientation (no clipping)
     await page.goto(`${origin}/assets/map/index.html?theme=dark&is3d=1&snapshot=1&ui=1&mock=1`, { waitUntil: 'domcontentloaded' });

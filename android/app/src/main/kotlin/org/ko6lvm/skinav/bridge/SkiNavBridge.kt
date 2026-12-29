@@ -27,6 +27,7 @@ interface ShellCallbacks {
     fun onRequestLocationPermission()
     fun onHaptic(kind: String)
     fun onSyncSystemBars(isDark: Boolean)
+    fun onCanGoBackChanged(canGoBack: Boolean)
 }
 
 object SkiNavBridge {
@@ -811,6 +812,7 @@ object SkiNavBridge {
                     ?: (obj.optString("theme") == "dark")
                 callbacks.onSyncSystemBars(isDark)
             }
+            "setCanGoBack" -> callbacks.onCanGoBackChanged(obj.optBoolean("canGoBack", false))
             "consumeToast" -> controller.consumeSnackbar()
             "consumeUndo" -> controller.consumeUndo()
             else -> Unit

@@ -26,6 +26,10 @@ const {
   interpolateCoordsAtFrac,
   interpolateRouteCoordsAtDist,
   computeArrivalSuggestions,
+  computeSheetDragDecision,
+  computeSwipeBackDecision,
+  hasDismissableLayer,
+  computeTabSlideDirection,
 } = require(
   path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'map', 'ui.js'),
 );
@@ -398,4 +402,59 @@ test('computeArrivalSuggestions prioritizes groomed open trails within 220m and 
   const atLodge = computeArrivalSuggestions(items, { destinationNodeId: 'poi:day-lodge', lat: 38.4900, lon: -120.0500 }, st, prefs, 'poi:day-lodge');
   assert.deepEqual(atLodge.map((x) => x.id), ['near-groomed', 'near-ungroomed']);
   assert.ok(atLodge.every((x) => x.id !== 'poi:day-lodge'));
+});
+
+test('computeSheetDragDecision handles pull-to-dismiss, detent step, handle tap, and snap-back', () => {
+  // Handle tap toggles detent for place/directions, not arrival
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'peek', dy: 0, velocity: 0, moved: false }), { action: 'toggleDetent' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'directions', detent: 'expanded', dy: 0, velocity: 0, moved: false }), { action: 'toggleDetent' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'peek', dy: 0, velocity: 0, moved: false, fromHandle: false }), { action: 'snapBack' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'arrival', detent: 'peek', dy: 0, velocity: 0, moved: false }), { action: 'snapBack' });
+
+  // Pull down from peek or arrival dismisses on distance or flick velocity
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'peek', dy: 80, velocity: 0.1, moved: true }), { action: 'dismiss' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'directions', detent: 'peek', dy: 20, velocity: 0.6, moved: true }), { action: 'dismiss' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'arrival', detent: 'peek', dy: 72, velocity: 0, moved: true }), { action: 'dismiss' });
+
+  // Pull down from half/expanded steps down to peek or dismisses on hard flick
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'half', dy: 64, velocity: 0.1, moved: true }), { action: 'collapseToPeek' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'directions', detent: 'expanded', dy: 12, velocity: 0.42, moved: true }), { action: 'collapseToPeek' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'half', dy: 160, velocity: 0.85, moved: true }), { action: 'dismiss' });
+
+  // Pull up from peek expands; small move snaps back
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'peek', dy: -60, velocity: -0.1, moved: true }), { action: 'expand' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'directions', detent: 'peek', dy: -10, velocity: -0.4, moved: true }), { action: 'expand' });
+  assert.deepEqual(computeSheetDragDecision({ kind: 'place', detent: 'peek', dy: 22, velocity: 0.05, moved: true }), { action: 'snapBack' });
+});
+
+test('computeSwipeBackDecision respects snap progress and flick velocity', () => {
+  assert.equal(computeSwipeBackDecision({ dx: 180, width: 400, vx: 0 }).shouldClose, true);
+  assert.equal(computeSwipeBackDecision({ dx: 60, width: 400, vx: 0.6 }).shouldClose, true);
+  assert.equal(computeSwipeBackDecision({ dx: 60, width: 400, vx: 0.1 }).shouldClose, false);
+  assert.equal(computeSwipeBackDecision({ dx: -50, width: 400, vx: -0.5 }).shouldClose, false);
+  const mid = computeSwipeBackDecision({ dx: 200, width: 400, vx: 0 });
+  assert.equal(mid.progress, 0.5);
+});
+
+test('hasDismissableLayer and computeTabSlideDirection cover all UI states and tab orders', () => {
+  assert.equal(hasDismissableLayer({}, {}), false);
+  assert.equal(hasDismissableLayer({ previewRoute: {} }, {}), true);
+  assert.equal(hasDismissableLayer({ previewTarget: { destNodeId: 'a' } }, {}), true);
+  assert.equal(hasDismissableLayer({ inspectedFeature: { id: 'x' } }, {}), true);
+  assert.equal(hasDismissableLayer({ arrivalInfo: { destinationNodeId: 'x' } }, {}), true);
+  assert.equal(hasDismissableLayer({}, { activeOverlay: 'search' }), true);
+  assert.equal(hasDismissableLayer({}, { navStepsOpen: true }), true);
+  assert.equal(hasDismissableLayer({}, { previewOptionsOpen: true }), true);
+  assert.equal(hasDismissableLayer({}, { previewDetent: 'expanded' }), true);
+  assert.equal(hasDismissableLayer({}, { placeDetent: 'half' }), true);
+  // Active nav suppresses background sheet/preview back flags to stay in sync with handleBack
+  assert.equal(hasDismissableLayer({ activeNav: {}, inspectedFeature: { id: 'x' }, previewRoute: {} }, {}), false);
+  assert.equal(hasDismissableLayer({ activeNav: {}, inspectedFeature: { id: 'x' } }, { navStepsOpen: true }), true);
+  assert.equal(hasDismissableLayer({ activeNav: {} }, { activeOverlay: 'search' }), true);
+
+  const layers = ['map', 'closures', 'history', 'flag'];
+  assert.equal(computeTabSlideDirection(layers, 'map', 'closures'), 'next');
+  assert.equal(computeTabSlideDirection(layers, 'flag', 'map'), 'prev');
+  assert.equal(computeTabSlideDirection(layers, 'map', 'map'), 'none');
+  assert.equal(computeTabSlideDirection(layers, 'map', 'unknown'), 'none');
 });

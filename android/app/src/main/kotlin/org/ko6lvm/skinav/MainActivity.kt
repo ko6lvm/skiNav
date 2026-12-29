@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -26,6 +27,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -49,6 +51,7 @@ import org.ko6lvm.skinav.state.AppController
 import org.ko6lvm.skinav.state.SkiNavUiState
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: AppController
@@ -59,6 +62,11 @@ class MainActivity : ComponentActivity() {
 
     private var webView: WebView? = null
     private var webReady: Boolean = false
+    private var webCanHandleBack: Boolean = false
+    private var backGestureActive: Boolean = false
+    private var lastBackEdge: String = ""
+    private var lastBackProgressMs: Long = 0L
+    private var lastBackProgressVal: Float = -1f
     private var lastIsDark: Boolean = false
 
     private var insetTopCss: Float = 0f
@@ -76,36 +84,99 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val backCallback = object : OnBackPressedCallback(true) {
+    private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            backGestureActive = true
+            lastBackEdge = when (backEvent.swipeEdge) {
+                BackEventCompat.EDGE_RIGHT -> "right"
+                BackEventCompat.EDGE_LEFT -> "left"
+                else -> ""
+            }
+            lastBackProgressMs = 0L
+            lastBackProgressVal = -1f
+            val wv = webView
+            if (wv != null && webReady) {
+                wv.evaluateJavascript(
+                    "window.SkiNavUI && window.SkiNavUI.onBackGesture && window.SkiNavUI.onBackGesture('start', 0, '$lastBackEdge');",
+                    null,
+                )
+            }
+        }
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+            if (!backGestureActive) return
+            val wv = webView
+            if (wv == null || !webReady) return
+            val rawProgress = backEvent.progress
+            val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+            val nowMs = SystemClock.uptimeMillis()
+            if (nowMs - lastBackProgressMs >= 16L || abs(p - lastBackProgressVal) >= 0.015f) {
+                lastBackProgressMs = nowMs
+                lastBackProgressVal = p
+                val js = String.format(
+                    Locale.US,
+                    "window.SkiNavUI && window.SkiNavUI.onBackGesture && window.SkiNavUI.onBackGesture('progress', %.4f, '%s');",
+                    p,
+                    lastBackEdge,
+                )
+                wv.evaluateJavascript(js, null)
+            }
+        }
+
+        override fun handleOnBackCancelled() {
+            val edge = lastBackEdge
+            backGestureActive = false
+            lastBackEdge = ""
+            lastBackProgressMs = 0L
+            lastBackProgressVal = -1f
+            val wv = webView
+            if (wv != null && webReady) {
+                wv.evaluateJavascript(
+                    "window.SkiNavUI && window.SkiNavUI.onBackGesture && window.SkiNavUI.onBackGesture('cancel', 0, '$edge');",
+                    null,
+                )
+            }
+        }
+
         override fun handleOnBackPressed() {
+            val edge = lastBackEdge
+            backGestureActive = false
+            lastBackEdge = ""
+            lastBackProgressMs = 0L
+            lastBackProgressVal = -1f
             val wv = webView
             if (wv == null || !webReady) {
-                isEnabled = false
-                onBackPressedDispatcher.onBackPressed()
+                webCanHandleBack = false
+                syncBackCallbackEnabled()
                 if (!isFinishing && !isDestroyed) {
-                    isEnabled = true
+                    onBackPressedDispatcher.onBackPressed()
                 }
                 return
             }
             wv.evaluateJavascript(
-                "(window.SkiNavUI && window.SkiNavUI.handleBack ? window.SkiNavUI.handleBack() : 'exit')",
+                "(window.SkiNavUI && window.SkiNavUI.onBackGesture ? window.SkiNavUI.onBackGesture('commit', 1, '$edge') : (window.SkiNavUI && window.SkiNavUI.handleBack ? window.SkiNavUI.handleBack() : 'exit'))",
             ) { rawResult ->
                 val cleaned = rawResult?.trim('"').orEmpty()
                 if (cleaned == "consumed") return@evaluateJavascript
                 runOnUiThread {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                    webCanHandleBack = false
+                    syncBackCallbackEnabled()
                     if (!isFinishing && !isDestroyed) {
-                        isEnabled = true
+                        onBackPressedDispatcher.onBackPressed()
                     }
                 }
             }
         }
     }
 
+    private fun syncBackCallbackEnabled() {
+        backCallback.isEnabled = webReady && webCanHandleBack
+    }
+
     private val shellCallbacks = object : ShellCallbacks {
         override fun onReady() {
             webReady = true
+            syncBackCallbackEnabled()
             errorOverlay.visibility = View.GONE
             pushCatalog()
             pushState(controller.state.value)
@@ -134,6 +205,24 @@ class MainActivity : ComponentActivity() {
 
         override fun onSyncSystemBars(isDark: Boolean) {
             syncSystemBars(isDark)
+        }
+
+        override fun onCanGoBackChanged(canGoBack: Boolean) {
+            if (!canGoBack && backGestureActive) {
+                backGestureActive = false
+                lastBackEdge = ""
+                lastBackProgressMs = 0L
+                lastBackProgressVal = -1f
+                val wv = webView
+                if (wv != null && webReady) {
+                    wv.evaluateJavascript(
+                        "window.SkiNavUI && window.SkiNavUI.onBackGesture && window.SkiNavUI.onBackGesture('cancel', 0, '');",
+                        null,
+                    )
+                }
+            }
+            webCanHandleBack = canGoBack
+            syncBackCallbackEnabled()
         }
     }
 
@@ -496,6 +585,12 @@ class MainActivity : ComponentActivity() {
         rootContainer.addView(wv, 0)
         webView = wv
         webReady = false
+        webCanHandleBack = false
+        backGestureActive = false
+        lastBackEdge = ""
+        lastBackProgressMs = 0L
+        lastBackProgressVal = -1f
+        syncBackCallbackEnabled()
         syncSystemBars(isDark)
 
         // Configure ServiceWorker interceptor synchronously before loadUrl so worker fetches never race
@@ -511,9 +606,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun destroyCurrentWebView() {
+        webReady = false
+        webCanHandleBack = false
+        backGestureActive = false
+        lastBackEdge = ""
+        lastBackProgressMs = 0L
+        lastBackProgressVal = -1f
+        syncBackCallbackEnabled()
         val old = webView ?: return
         webView = null
-        webReady = false
         runCatching { rootContainer.removeView(old) }
         runCatching { old.stopLoading() }
         runCatching { old.destroy() }

@@ -1760,6 +1760,7 @@
         pushState();
         break;
       case 'haptic':
+      case 'setCanGoBack':
       case 'syncSystemBars':
       case 'error':
       case 'contextLost':

@@ -751,6 +751,66 @@
     return out;
   }
 
+  const LAYERS_TAB_ORDER = ['map', 'closures', 'history', 'flag'];
+  const SEARCH_TAB_ORDER = ['all', 'lifts', 'trails', 'parks', 'places'];
+  const SWIPE_EDGE_GUARD_PX = 28;
+  const SWIPE_LOCK_THRESHOLD_PX = 12;
+  const SWIPE_SNAP_PROGRESS = 0.36;
+  const SWIPE_FLICK_VELOCITY = 0.45;
+  const MAX_ANIMATED_DETAILS_DELTA_PX = 1200;
+
+  function computeSheetDragDecision({ kind, detent, dy, velocity, moved, fromHandle } = {}) {
+    if (!moved) {
+      if (fromHandle !== false && (kind === 'place' || kind === 'directions')) {
+        return { action: 'toggleDetent' };
+      }
+      return { action: 'snapBack' };
+    }
+    const d = Number(dy) || 0;
+    const v = Number(velocity) || 0;
+    if (kind === 'arrival' || detent === 'peek') {
+      if (d > 68 || v > 0.45) return { action: 'dismiss' };
+      if (kind !== 'arrival' && (d < -48 || v < -0.35)) return { action: 'expand' };
+      return { action: 'snapBack' };
+    }
+    if (detent === 'half' || detent === 'expanded') {
+      if (d > 140 && v > 0.7) return { action: 'dismiss' };
+      if (d > 48 || v > 0.35) return { action: 'collapseToPeek' };
+      return { action: 'snapBack' };
+    }
+    return { action: 'snapBack' };
+  }
+
+  function computeSwipeBackDecision({ dx, width, vx } = {}) {
+    const w = Math.max(1, Number(width) || 360);
+    const x = Number(dx) || 0;
+    const v = Number(vx) || 0;
+    const progress = Math.max(0, Math.min(1, x / w));
+    const shouldClose = x > 0 && (progress > SWIPE_SNAP_PROGRESS || v > SWIPE_FLICK_VELOCITY);
+    return { shouldClose, progress };
+  }
+
+  function hasDismissableLayer(st, uiFlags = {}) {
+    const flags = uiFlags || {};
+    if (flags.activeOverlay) return true;
+    if (st && st.activeNav) return Boolean(flags.navStepsOpen);
+    return Boolean(
+      flags.navStepsOpen ||
+      flags.previewOptionsOpen ||
+      flags.previewDetent === 'expanded' ||
+      flags.placeDetent === 'half' ||
+      (st && (st.previewRoute || st.previewTarget || st.inspectedFeature || st.arrivalInfo)),
+    );
+  }
+
+  function computeTabSlideDirection(order, fromTab, toTab) {
+    if (!Array.isArray(order) || fromTab === toTab) return 'none';
+    const fromIdx = order.indexOf(fromTab);
+    const toIdx = order.indexOf(toTab);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return 'none';
+    return toIdx > fromIdx ? 'next' : 'prev';
+  }
+
   if (typeof module !== 'undefined' && module.exports && typeof window === 'undefined') {
     module.exports = {
       METERS_TO_FEET,
@@ -768,6 +828,10 @@
       interpolateCoordsAtFrac,
       interpolateRouteCoordsAtDist,
       computeArrivalSuggestions,
+      computeSheetDragDecision,
+      computeSwipeBackDecision,
+      hasDismissableLayer,
+      computeTabSlideDirection,
     };
     return;
   }
@@ -776,10 +840,18 @@
   const snapshotMode = params.get('snapshot') === '1';
   const uiDisabled = params.get('ui') === '0' || (snapshotMode && params.get('ui') !== '1');
 
+  if (snapshotMode) {
+    document.documentElement.setAttribute('data-motion', 'reduced');
+  }
+
   if (uiDisabled) {
     document.documentElement.setAttribute('data-ui', 'off');
     window.SkiNavApp = { setCatalog() {}, applyState() {} };
-    window.SkiNavUI = { handleBack: () => 'exit', openStateForTest() {} };
+    window.SkiNavUI = {
+      handleBack: () => 'exit',
+      onBackGesture: () => 'exit',
+      openStateForTest() {},
+    };
     return;
   }
 
@@ -787,6 +859,42 @@
   const S = globalThis.SkiNavSearch;
   const uiRoot = document.getElementById('ui-root');
   if (!uiRoot) return;
+
+  function prefersReducedMotion() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function isInstantMotion() {
+    return snapshotMode || prefersReducedMotion();
+  }
+
+  function ensureSlotLayers() {
+    let stage = document.getElementById('sn-stage-layer');
+    if (!stage || stage.parentNode !== uiRoot) {
+      stage = document.createElement('div');
+      stage.id = 'sn-stage-layer';
+      uiRoot.appendChild(stage);
+    }
+    let overlay = document.getElementById('sn-overlay-layer');
+    if (!overlay || overlay.parentNode !== uiRoot) {
+      overlay = document.createElement('div');
+      overlay.id = 'sn-overlay-layer';
+      uiRoot.appendChild(overlay);
+    }
+    let toast = document.getElementById('sn-toast-layer');
+    if (!toast || toast.parentNode !== uiRoot) {
+      toast = document.createElement('div');
+      toast.id = 'sn-toast-layer';
+      uiRoot.appendChild(toast);
+    }
+    return { stageLayer: stage, overlayLayer: overlay, toastLayer: toast };
+  }
+
+  const { stageLayer, overlayLayer, toastLayer } = ensureSlotLayers();
 
   const ISSUE_TAGS = [
     { wire: 'flat', label: 'Flat / Traverse' },
@@ -860,7 +968,6 @@
   let lastFittedRouteKey = '';
   let lastPaddingKey = '';
   let mapUnsub = null;
-  let activeRenderKey = '';
   let profileChartMode = 'altitude';
   let activeProfileModels = {};
   let searchMode = 'navigate'; // 'navigate' | 'pickVia'
@@ -874,6 +981,297 @@
     }
   })();
   const navStripCache = new Map();
+
+  let mountedStageMode = null;
+  let mountedOverlayKind = null;
+  let mountedToastSig = '';
+  let stageSeq = 0;
+  let overlaySeq = 0;
+  let lastCanGoBack = null;
+  let navResizeObserver = null;
+  let activeDragCleanup = null;
+  let overlaySwipeCleanup = null;
+  let activeBackGesture = null;
+  let activeProfileScrubCount = 0;
+  let pendingProfileScrubRender = false;
+  let isOverlaySwipingBack = false;
+  let pendingOverlayPatchDuringSwipe = false;
+  let lastDismissedSheet = null; // { kind, untilMs, featureKey }
+
+  function htmlToFragment(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '').trim();
+    return tpl.content;
+  }
+
+  function htmlToEl(html) {
+    const frag = htmlToFragment(html);
+    return frag.firstElementChild || null;
+  }
+
+  function setHtmlIfChanged(el, html) {
+    if (!el) return false;
+    if (el._lastHtml === html) return false;
+    el._lastHtml = html;
+    el.innerHTML = html;
+    return true;
+  }
+
+  function getLiveOverlay(kind = null) {
+    const sel = kind
+      ? `.sn-overlay[data-overlay="${kind}"]:not([data-closing])`
+      : '.sn-overlay:not([data-closing])';
+    return overlayLayer.querySelector(sel);
+  }
+
+  function animateExitAndRemove(el, { edge, maxWaitMs = 220, stripIds = false, onDone = null } = {}) {
+    if (!el || !el.parentNode) return Promise.resolve();
+    if (stripIds) {
+      if (el.id) el.removeAttribute('id');
+      el.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+    }
+    if (isInstantMotion()) {
+      el.remove();
+      if (onDone) onDone();
+      return Promise.resolve();
+    }
+    if (el.hasAttribute('data-closing')) return Promise.resolve();
+    el.setAttribute('data-closing', '');
+    if (edge === 'left' || edge === 'right') {
+      el.setAttribute('data-closing-edge', edge);
+    }
+    el.style.pointerEvents = 'none';
+    void el.offsetWidth;
+
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timerId) clearTimeout(timerId);
+        if (el.parentNode && el.hasAttribute('data-closing')) {
+          el.remove();
+        }
+        if (onDone) onDone();
+        resolve();
+      };
+      const timerId = setTimeout(finish, maxWaitMs);
+      try {
+        const anims = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+        if (anims && anims.length > 0) {
+          Promise.allSettled(anims.map((a) => a.finished)).then(finish);
+        }
+      } catch (_e) {
+        // Fallback to timerId
+      }
+    });
+  }
+
+  function animateCollapsiblePanel(hostEl, panelEl, expand, { onDone = null } = {}) {
+    if (!hostEl || !panelEl) return;
+    if (panelEl._panelAnim) {
+      try { panelEl._panelAnim.cancel(); } catch (_e) {}
+      panelEl._panelAnim = null;
+    }
+    panelEl.style.overflow = '';
+
+    const canAnimate = !isInstantMotion() && typeof panelEl.animate === 'function';
+    if (!canAnimate) {
+      panelEl._collapsing = false;
+      if (expand) {
+        if (panelEl.parentNode !== hostEl) hostEl.appendChild(panelEl);
+      } else if (panelEl.parentNode) {
+        panelEl.remove();
+      }
+      if (onDone) onDone(expand);
+      return;
+    }
+
+    if (expand) {
+      panelEl._collapsing = false;
+      const wasAttached = panelEl.parentNode === hostEl;
+      const startH = wasAttached ? (panelEl.offsetHeight || 0) : 0;
+      const startOpacity = wasAttached ? 1 : 0;
+      if (!wasAttached) hostEl.appendChild(panelEl);
+      const endH = Math.max(panelEl.offsetHeight || 0, startH);
+      if (endH <= startH + 1 || endH - startH > MAX_ANIMATED_DETAILS_DELTA_PX) {
+        if (onDone) onDone(true);
+        return;
+      }
+      const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(panelEl) : null;
+      panelEl.style.overflow = 'hidden';
+      const startFrame = wasAttached
+        ? { height: `${startH}px`, opacity: startOpacity }
+        : {
+            height: '0px',
+            paddingTop: '0px',
+            paddingBottom: '0px',
+            marginTop: '0px',
+            marginBottom: '0px',
+            borderTopWidth: '0px',
+            borderBottomWidth: '0px',
+            opacity: 0,
+          };
+      const endFrame = wasAttached
+        ? { height: `${endH}px`, opacity: 1 }
+        : {
+            height: `${endH}px`,
+            paddingTop: (cs && cs.paddingTop) || '0px',
+            paddingBottom: (cs && cs.paddingBottom) || '0px',
+            marginTop: (cs && cs.marginTop) || '0px',
+            marginBottom: (cs && cs.marginBottom) || '0px',
+            borderTopWidth: (cs && cs.borderTopWidth) || '0px',
+            borderBottomWidth: (cs && cs.borderBottomWidth) || '0px',
+            opacity: 1,
+          };
+      const anim = panelEl.animate([startFrame, endFrame], {
+        duration: 170,
+        easing: 'cubic-bezier(0.2, 0, 0, 1)',
+      });
+      panelEl._panelAnim = anim;
+      anim.onfinish = () => {
+        if (panelEl._panelAnim === anim) {
+          panelEl._panelAnim = null;
+          panelEl.style.overflow = '';
+        }
+        if (onDone) onDone(true);
+      };
+      anim.oncancel = () => {
+        if (panelEl._panelAnim === anim) {
+          panelEl._panelAnim = null;
+          panelEl.style.overflow = '';
+        }
+      };
+    } else {
+      if (panelEl.parentNode !== hostEl) {
+        if (onDone) onDone(false);
+        return;
+      }
+      panelEl._collapsing = true;
+      const startH = panelEl.offsetHeight || 0;
+      if (startH <= 1 || startH > MAX_ANIMATED_DETAILS_DELTA_PX) {
+        panelEl._collapsing = false;
+        panelEl.remove();
+        if (onDone) onDone(false);
+        return;
+      }
+      const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(panelEl) : null;
+      panelEl.style.overflow = 'hidden';
+      const anim = panelEl.animate(
+        [
+          {
+            height: `${startH}px`,
+            paddingTop: (cs && cs.paddingTop) || '0px',
+            paddingBottom: (cs && cs.paddingBottom) || '0px',
+            marginTop: (cs && cs.marginTop) || '0px',
+            marginBottom: (cs && cs.marginBottom) || '0px',
+            borderTopWidth: (cs && cs.borderTopWidth) || '0px',
+            borderBottomWidth: (cs && cs.borderBottomWidth) || '0px',
+            opacity: 1,
+          },
+          {
+            height: '0px',
+            paddingTop: '0px',
+            paddingBottom: '0px',
+            marginTop: '0px',
+            marginBottom: '0px',
+            borderTopWidth: '0px',
+            borderBottomWidth: '0px',
+            opacity: 0,
+          },
+        ],
+        { duration: 145, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+      );
+      panelEl._panelAnim = anim;
+      anim.onfinish = () => {
+        if (panelEl._panelAnim === anim) {
+          panelEl._panelAnim = null;
+          panelEl._collapsing = false;
+          panelEl.style.overflow = '';
+        }
+        if (panelEl.parentNode === hostEl) panelEl.remove();
+        if (onDone) onDone(false);
+      };
+      anim.oncancel = () => {
+        if (panelEl._panelAnim === anim) {
+          panelEl._panelAnim = null;
+          panelEl._collapsing = false;
+          panelEl.style.overflow = '';
+        }
+      };
+    }
+  }
+
+  function animateHeightResize(
+    el,
+    mutateFn,
+    { expand = true, openDuration = 200, closeDuration = 170, onDone = null } = {},
+  ) {
+    if (!el || typeof mutateFn !== 'function') return;
+    if (el._resizeAnim) {
+      try { el._resizeAnim.cancel(); } catch (_e) {}
+      el._resizeAnim = null;
+    }
+    const canAnimate = !isInstantMotion() && typeof el.animate === 'function';
+    if (!canAnimate) {
+      mutateFn();
+      if (onDone) onDone();
+      return;
+    }
+    const startH = el.offsetHeight || 0;
+    mutateFn();
+    const endH = el.offsetHeight || 0;
+    if (
+      startH <= 0 ||
+      endH <= 0 ||
+      Math.abs(endH - startH) <= 1 ||
+      Math.abs(endH - startH) > MAX_ANIMATED_DETAILS_DELTA_PX
+    ) {
+      if (onDone) onDone();
+      return;
+    }
+    el.style.overflow = 'hidden';
+    const anim = el.animate(
+      [{ height: `${startH}px` }, { height: `${endH}px` }],
+      { duration: expand ? openDuration : closeDuration, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+    );
+    el._resizeAnim = anim;
+    anim.onfinish = () => {
+      if (el._resizeAnim === anim) {
+        el._resizeAnim = null;
+        el.style.overflow = '';
+      }
+      if (onDone) onDone();
+    };
+    anim.oncancel = () => {
+      if (el._resizeAnim === anim) {
+        el._resizeAnim = null;
+        el.style.overflow = '';
+      }
+    };
+  }
+
+  function applyTabSlideAnimation(panelEl, direction) {
+    if (!panelEl) return;
+    panelEl.classList.remove('sn-panel-enter-next', 'sn-panel-enter-prev');
+    if (isInstantMotion() || direction === 'none') return;
+    void panelEl.offsetWidth;
+    panelEl.classList.add(direction === 'next' ? 'sn-panel-enter-next' : 'sn-panel-enter-prev');
+  }
+
+  function syncCanGoBack() {
+    const canGoBack = hasDismissableLayer(state, {
+      activeOverlay,
+      navStepsOpen,
+      previewOptionsOpen,
+      previewDetent,
+      placeDetent,
+    });
+    if (canGoBack !== lastCanGoBack) {
+      lastCanGoBack = canGoBack;
+      send({ type: 'setCanGoBack', canGoBack });
+    }
+  }
 
   function statusLabelUi(opStatus, isOpen) {
     switch (opStatus) {
@@ -920,11 +1318,28 @@
     return `${hrs}h ago`;
   }
 
+  function isSheetDismissedRecently(kind) {
+    if (!lastDismissedSheet) return false;
+    if (Date.now() >= lastDismissedSheet.untilMs) {
+      lastDismissedSheet = null;
+      return false;
+    }
+    if (lastDismissedSheet.kind !== kind) return false;
+    if (kind === 'place' && state && state.inspectedFeature) {
+      const fKey = `${state.inspectedFeature.kind}:${state.inspectedFeature.id}`;
+      if (lastDismissedSheet.featureKey && fKey !== lastDismissedSheet.featureKey) {
+        lastDismissedSheet = null;
+        return false;
+      }
+    }
+    return true;
+  }
+
   function currentScreenMode() {
     if (state && state.activeNav) return 'activeNav';
-    if (state && (state.previewRoute || state.previewTarget)) return 'directions';
-    if (state && state.inspectedFeature) return 'place';
-    if (state && state.arrivalInfo) return 'arrival';
+    if (state && (state.previewRoute || state.previewTarget) && !isSheetDismissedRecently('directions')) return 'directions';
+    if (state && state.inspectedFeature && !isSheetDismissedRecently('place')) return 'place';
+    if (state && state.arrivalInfo && !isSheetDismissedRecently('arrival')) return 'arrival';
     return 'explore';
   }
 
@@ -1171,7 +1586,7 @@
     `;
   }
 
-  function renderRightRail(extraClass = '') {
+  function renderRightRailInnerHtml() {
     const is3d = state ? Boolean(state.is3dView) : true;
     const cm = (state && state.compassMode) || 'RESORT_UP';
     const compassBadge = cm === 'HEADING_UP' ? 'HDG' : cm === 'NORTH_UP' ? 'N' : '';
@@ -1179,18 +1594,35 @@
     const shortLabels = { green: 'Easy', blue: 'Blue', black: 'Blk', double_black: '2×' };
     const diffShort = shortLabels[maxDiff] || '2×';
     return `
-      <div class="sn-right-rail ${extraClass}">
-        <button type="button" class="sn-rail-btn sn-diff-rail-btn ${maxDiff !== 'double_black' ? 'is-active' : ''}" data-act="open-layers" aria-label="Difficulty and routing options: ${escHtml(DIFF_DISPLAY[maxDiff] || maxDiff)}">
-          ${I.diffIcon(maxDiff, 17)}
-          <span class="sn-rail-sub">${escHtml(diffShort)}</span>
-        </button>
-        <button type="button" class="sn-rail-btn" data-act="open-layers" aria-label="Layers and resort tools">${I.layers(20)}</button>
-        <button type="button" class="sn-rail-btn sn-compass-btn ${cm === 'HEADING_UP' ? 'is-active' : ''}" data-act="cycle-compass" aria-label="Compass mode: ${escHtml(cm)}">
-          <span class="sn-compass-wrap" style="transform: rotate(${-bearingDeg}deg)">${I.compassNeedle(22)}</span>
-          ${compassBadge ? `<span class="sn-compass-badge">${escHtml(compassBadge)}</span>` : ''}
-        </button>
-        <button type="button" class="sn-rail-btn sn-mode-btn ${is3d ? 'is-active' : ''}" data-act="toggle-3d" aria-label="Toggle 3D terrain">${is3d ? '3D' : '2D'}</button>
-        <button type="button" class="sn-rail-btn" data-act="locate" aria-label="Locate">${I.locate(20)}</button>
+      <button type="button" class="sn-rail-btn sn-diff-rail-btn ${maxDiff !== 'double_black' ? 'is-active' : ''}" data-act="open-layers" aria-label="Difficulty and routing options: ${escHtml(DIFF_DISPLAY[maxDiff] || maxDiff)}">
+        ${I.diffIcon(maxDiff, 17)}
+        <span class="sn-rail-sub">${escHtml(diffShort)}</span>
+      </button>
+      <button type="button" class="sn-rail-btn" data-act="open-layers" aria-label="Layers and resort tools">${I.layers(20)}</button>
+      <button type="button" class="sn-rail-btn sn-compass-btn ${cm === 'HEADING_UP' ? 'is-active' : ''}" data-act="cycle-compass" aria-label="Compass mode: ${escHtml(cm)}">
+        <span class="sn-compass-wrap">${I.compassNeedle(22)}</span>
+        ${compassBadge ? `<span class="sn-compass-badge">${escHtml(compassBadge)}</span>` : ''}
+      </button>
+      <button type="button" class="sn-rail-btn sn-mode-btn ${is3d ? 'is-active' : ''}" data-act="toggle-3d" aria-label="Toggle 3D terrain">${is3d ? '3D' : '2D'}</button>
+      <button type="button" class="sn-rail-btn" data-act="locate" aria-label="Locate">${I.locate(20)}</button>
+    `;
+  }
+
+  function applyBearingToRail(railEl) {
+    if (!railEl) return;
+    const wrap = railEl.querySelector('.sn-compass-wrap');
+    if (wrap) wrap.style.transform = `rotate(${-bearingDeg}deg)`;
+  }
+
+  function renderRightRail(extraClass = '') {
+    return `<div class="sn-right-rail ${extraClass}">${renderRightRailInnerHtml()}</div>`;
+  }
+
+  function renderMapRadarLegendHtml() {
+    return `
+      <div class="sn-map-radar-legend" aria-label="Trail steepness color scale">
+        <div class="sn-radar-bar" aria-hidden="true"></div>
+        <div class="sn-radar-ticks"><span>0°</span><span>10°</span><span>20°</span><span>30°</span><span>40°+</span></div>
       </div>
     `;
   }
@@ -1207,23 +1639,18 @@
           </button>
           <button type="button" class="sn-status-chip" data-act="open-status" aria-label="Resort lift status">
             <span class="sn-dot ${status.dotClass}"></span>
-            <span>${escHtml(status.label)}</span>
+            <span data-status-label>${escHtml(status.label)}</span>
           </button>
         </div>
         <div class="sn-chip-row" role="group" aria-label="Quick categories">
-          <button type="button" class="sn-cat-chip is-lifts" data-act="open-search" data-cat="lifts">${I.lift(15)}<span>Lifts ${status.open}/${status.total}</span></button>
+          <button type="button" class="sn-cat-chip is-lifts" data-act="open-search" data-cat="lifts">${I.lift(15)}<span data-lifts-chip-label>Lifts ${status.open}/${status.total}</span></button>
           <button type="button" class="sn-cat-chip is-parks" data-act="open-search" data-cat="parks">${I.park(15)}<span>Parks</span></button>
           <button type="button" class="sn-cat-chip" data-act="open-search" data-cat="lodge">${I.lodge(15)}<span>Lodge</span></button>
           <button type="button" class="sn-cat-chip is-patrol" data-act="open-search" data-cat="patrol_wc">${I.patrol(15)}<span>Patrol/WC</span></button>
         </div>
       </div>
       ${renderRightRail()}
-      ${trailColorMode === 'steepness' ? `
-        <div class="sn-map-radar-legend" aria-label="Trail steepness color scale">
-          <div class="sn-radar-bar" aria-hidden="true"></div>
-          <div class="sn-radar-ticks"><span>0°</span><span>10°</span><span>20°</span><span>30°</span><span>40°+</span></div>
-        </div>
-      ` : ''}
+      ${trailColorMode === 'steepness' ? renderMapRadarLegendHtml() : ''}
       <div class="sn-bottom-bar">
         <button type="button" class="sn-cta-secondary" data-act="back-to-lodge">${I.lodge(19)}<span>Back to Lodge</span></button>
         <button type="button" class="sn-cta-primary" data-act="open-search" data-cat="all">${I.directions(20)}<span>Directions</span></button>
@@ -1231,9 +1658,7 @@
     `;
   }
 
-  function renderPlaceSheet() {
-    const f = state && state.inspectedFeature;
-    if (!f) return '';
+  function renderPlaceSheetContentHtml(f) {
     const hasFreshGps = Boolean(state && state.hasFreshInResortGps);
     const badgeParts = [];
     if (f.difficulty) {
@@ -1269,33 +1694,42 @@
     }
     const trailBuilt = f.kind === 'trail' && f.profile ? buildTrailProfile(f.profile, profileChartMode) : { html: '', model: null };
     if (trailBuilt.model) activeProfileModels.trail = trailBuilt.model;
+    else delete activeProfileModels.trail;
     const sparkHtml = trailBuilt.html;
 
     return `
-      <section class="sn-sheet ${placeDetent === 'half' ? 'is-half' : ''}" data-sheet="place" aria-label="${escHtml(f.title)}">
+      <div class="sn-sheet-header">
+        <div style="min-width:0;flex:1">
+          <div class="sn-row-badges" style="margin-bottom:6px">${badgeParts.join('')}</div>
+          <h2 class="sn-sheet-title">${escHtml(f.title)}</h2>
+          ${f.subtitle ? `<p class="sn-sheet-sub">${escHtml(f.subtitle)}</p>` : ''}
+          ${statsHtml}
+          ${f.note ? `<div class="sn-place-note">${escHtml(f.note)}</div>` : ''}
+          ${f.routeLabel ? `<div class="sn-route-target">Routes to ${escHtml(f.routeLabel)}</div>` : ''}
+        </div>
+        <button type="button" class="sn-icon-btn" data-act="dismiss-inspect" aria-label="Close place sheet">${I.close(20)}</button>
+      </div>
+      ${sparkHtml}
+      ${f.reason ? `<div class="sn-notice ${!f.isOpen ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(f.reason)}</span></div>` : ''}
+      ${f.exceedsDifficultyFilter ? `<div class="sn-notice">${I.warning(17)}<span>Above your current difficulty filter (${escHtml(DIFF_DISPLAY[(state.prefs && state.prefs.maxDifficulty) || 'double_black'] || '')}). Routing may skip this run unless you raise the cap.</span></div>` : ''}
+      <div class="sn-sheet-actions">
+        <button type="button" class="sn-btn is-primary is-lg" data-act="preview-route">${I.directions(19)}<span>Directions</span></button>
+        ${f.kind === 'trail' ? `<button type="button" class="sn-btn is-lg" data-act="ski-full-run" ${!f.isOpen ? 'disabled' : ''}>Ski run</button>` : ''}
+        ${hasFreshGps ? `<button type="button" class="sn-btn is-lg" data-act="place-start">Start</button>` : ''}
+        ${f.statusKey ? `<button type="button" class="sn-btn ${f.isOpen ? 'is-danger' : ''}" data-act="toggle-inspected-closed">${f.isOpen ? 'Mark Closed' : 'Mark Open'}</button>` : ''}
+        <button type="button" class="sn-btn" data-act="open-flag">${I.flag(17)}<span>Flag</span></button>
+      </div>
+    `;
+  }
+
+  function renderPlaceSheet() {
+    const f = state && state.inspectedFeature;
+    if (!f) return '';
+    return `
+      <section class="sn-sheet ${placeDetent === 'half' ? 'is-half' : ''}" data-sheet="place" data-feature-key="${escHtml(`${f.kind}:${f.id}`)}" aria-label="${escHtml(f.title)}">
         <div class="sn-sheet-handle" data-handle="place" role="button" tabindex="0" aria-label="Expand or collapse place sheet"></div>
         <div class="sn-sheet-content">
-          <div class="sn-sheet-header">
-            <div style="min-width:0;flex:1">
-              <div class="sn-row-badges" style="margin-bottom:6px">${badgeParts.join('')}</div>
-              <h2 class="sn-sheet-title">${escHtml(f.title)}</h2>
-              ${f.subtitle ? `<p class="sn-sheet-sub">${escHtml(f.subtitle)}</p>` : ''}
-              ${statsHtml}
-              ${f.note ? `<div class="sn-place-note">${escHtml(f.note)}</div>` : ''}
-              ${f.routeLabel ? `<div class="sn-route-target">Routes to ${escHtml(f.routeLabel)}</div>` : ''}
-            </div>
-            <button type="button" class="sn-icon-btn" data-act="dismiss-inspect" aria-label="Close place sheet">${I.close(20)}</button>
-          </div>
-          ${sparkHtml}
-          ${f.reason ? `<div class="sn-notice ${!f.isOpen ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(f.reason)}</span></div>` : ''}
-          ${f.exceedsDifficultyFilter ? `<div class="sn-notice">${I.warning(17)}<span>Above your current difficulty filter (${escHtml(DIFF_DISPLAY[(state.prefs && state.prefs.maxDifficulty) || 'double_black'] || '')}). Routing may skip this run unless you raise the cap.</span></div>` : ''}
-          <div class="sn-sheet-actions">
-            <button type="button" class="sn-btn is-primary is-lg" data-act="preview-route">${I.directions(19)}<span>Directions</span></button>
-            ${f.kind === 'trail' ? `<button type="button" class="sn-btn is-lg" data-act="ski-full-run" ${!f.isOpen ? 'disabled' : ''}>Ski run</button>` : ''}
-            ${hasFreshGps ? `<button type="button" class="sn-btn is-lg" data-act="place-start">Start</button>` : ''}
-            ${f.statusKey ? `<button type="button" class="sn-btn ${f.isOpen ? 'is-danger' : ''}" data-act="toggle-inspected-closed">${f.isOpen ? 'Mark Closed' : 'Mark Open'}</button>` : ''}
-            <button type="button" class="sn-btn" data-act="open-flag">${I.flag(17)}<span>Flag</span></button>
-          </div>
+          ${renderPlaceSheetContentHtml(f)}
         </div>
       </section>
     `;
@@ -1322,11 +1756,68 @@
     `;
   }
 
-  function renderDirections() {
+  function renderDirectionsOptionsPanelInnerHtml(prefs) {
+    return `
+      ${renderRoutingPrefsGroupsHtml(prefs, { includeVillageSide: true })}
+      <div class="sn-opt-group">
+        <div class="sn-opt-label">Lift queues</div>
+        <div class="sn-seg-row">
+          ${CROWD_OPTIONS.map((c) => `<button type="button" class="sn-seg-btn ${prefs.crowdLevel === c.name ? 'is-active' : ''}" data-act="pref-crowd" data-val="${c.name}">${c.label}</button>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDirectionsFieldsHtml() {
     const r = state && state.previewRoute;
     const tgt = state && state.previewTarget;
-    if (!r && !tgt) return '';
+    const viaStop = (r && r.viaStop) || (tgt && tgt.viaStop) || null;
+    const destLabel = (r && r.destinationLabel) || (tgt && tgt.destLabel) || '';
+    const startVal = (state && state.customStartNodeId ? state.customStartLabel : (r && r.startLabel)) || (state && state.customStartLabel) || 'Auto (Day Lodge)';
+    const viaRowHtml = viaStop
+      ? `
+        <div class="sn-dir-field sn-dir-via-row">
+          <span class="sn-dir-label">Via</span>
+          <span class="sn-dir-value">${escHtml(viaStop.label)}</span>
+          <button type="button" class="sn-via-clear" data-act="clear-via" aria-label="Remove stop">${I.close(14)}</button>
+        </div>
+      `
+      : '';
+    return `
+      <button type="button" class="sn-dir-field is-btn" data-act="open-start-picker" aria-label="Change start point">
+        <span class="sn-dir-label">From</span>
+        <span class="sn-dir-value">${escHtml(startVal)}</span>
+        ${I.chevronDown(16)}
+      </button>
+      ${viaRowHtml}
+      <div class="sn-dir-field">
+        <span class="sn-dir-label">To</span>
+        <span class="sn-dir-value">${escHtml(destLabel)}</span>
+      </div>
+    `;
+  }
+
+  function renderDirectionsOptionsBarHtml() {
+    const r = state && state.previewRoute;
+    const tgt = state && state.previewTarget;
     const prefs = (state && state.prefs) || {};
+    const viaStop = (r && r.viaStop) || (tgt && tgt.viaStop) || null;
+    const riderLabel = prefs.riderMode === 'BOARD' ? 'Boarder' : 'Skier';
+    const preferLabel = (PRIORITY_OPTIONS.find((p) => p.name === prefs.priority) || PRIORITY_OPTIONS[0]).label;
+    return `
+      <button type="button" class="sn-seg-btn ${previewOptionsOpen ? 'is-active' : ''}" data-act="toggle-preview-options">
+        ${I.sliders(15)}
+        <span>Options</span>
+        <span class="sn-chev-rot ${previewOptionsOpen ? 'is-open' : ''}">${I.chevronDown(15)}</span>
+      </button>
+      ${!viaStop ? `<button type="button" class="sn-seg-btn" data-act="open-via-picker">+ Add stop</button>` : ''}
+      <span class="sn-card-sub" style="margin-left:auto">${escHtml(riderLabel)} · ${escHtml(DIFF_DISPLAY[prefs.maxDifficulty] || '2× Black')} · ${escHtml(preferLabel)}</span>
+    `;
+  }
+
+  function renderDirectionsSheetContentHtml() {
+    const r = state && state.previewRoute;
+    const tgt = state && state.previewTarget;
     const viaStop = (r && r.viaStop) || (tgt && tgt.viaStop) || null;
     const destLabel = (r && r.destinationLabel) || (tgt && tgt.destLabel) || '';
     const cw = (r && r.closingWarning) || { level: 'NONE', message: '' };
@@ -1334,8 +1825,6 @@
     const isDebug = Boolean(state && state.isDebug);
     const alts = Array.isArray(state && state.previewAlternates) ? state.previewAlternates : [];
     const selIdx = Math.max(0, Math.min(Number((state && state.selectedAltIdx) || 0), Math.max(0, alts.length - 1)));
-    const riderLabel = prefs.riderMode === 'BOARD' ? 'Boarder' : 'Skier';
-    const preferLabel = (PRIORITY_OPTIONS.find((p) => p.name === prefs.priority) || PRIORITY_OPTIONS[0]).label;
 
     const ts = r && r.terrainStats;
     const statsStripHtml = ts ? (() => {
@@ -1379,19 +1868,53 @@
       ? buildRouteProfile(r.profileLegs, profileChartMode)
       : { html: '', model: null };
     if (routeBuilt.model) activeProfileModels.route = routeBuilt.model;
+    else delete activeProfileModels.route;
     const routeProfileHtml = routeBuilt.html;
 
-    const viaRowHtml = viaStop
-      ? `
-        <div class="sn-dir-field sn-dir-via-row">
-          <span class="sn-dir-label">Via</span>
-          <span class="sn-dir-value">${escHtml(viaStop.label)}</span>
-          <button type="button" class="sn-via-clear" data-act="clear-via" aria-label="Remove stop">${I.close(14)}</button>
+    if (!r) {
+      return `
+        <div class="sn-unroutable-box">
+          <div class="sn-notice is-danger" style="margin-top:0">${I.warning(17)}<span>${escHtml((state && state.previewError) || `No open route to ${destLabel} with current filters or closures.`)}</span></div>
+          <div class="sn-sheet-actions">
+            <button type="button" class="sn-btn is-primary is-lg" data-act="open-start-picker">Change start</button>
+            ${state && state.customStartNodeId ? `<button type="button" class="sn-btn is-lg" data-act="reset-auto-start">Reset to Auto</button>` : ''}
+            <button type="button" class="sn-btn is-lg" data-act="toggle-preview-options">Route options</button>
+          </div>
         </div>
-      `
-      : '';
+      `;
+    }
 
-    const startVal = (state && state.customStartNodeId ? state.customStartLabel : (r && r.startLabel)) || (state && state.customStartLabel) || 'Auto (Day Lodge)';
+    return `
+      ${altRowsHtml || `
+        <div class="sn-preview-headline">
+          <span class="sn-eta-big">${escHtml(formatEtaMin(r.totalDurationSec))}</span>
+          <span class="sn-preview-meta">
+            <span>${escHtml(formatDist(r.totalDistanceM))}</span>
+            <span>·</span>
+            <span>${r.liftCount} ${r.liftCount === 1 ? 'lift' : 'lifts'}</span>
+            ${r.maxDifficulty ? `<span>·</span>${I.diffIcon(r.maxDifficulty, 13)}<span>${escHtml(DIFF_DISPLAY[r.maxDifficulty] || r.maxDifficulty)}</span>` : ''}
+          </span>
+        </div>
+        ${viaStop ? `<div class="sn-row-badges" style="margin-top:4px"><span class="sn-badge is-groomed">Via ${escHtml(viaStop.label)}</span></div>` : ''}
+      `}
+      ${statsStripHtml}
+      ${r.arrivalLocal && r.closeTimeLocal ? `<div class="sn-sheet-sub">Arrive ${escHtml(r.arrivalLocal)} · lifts close ${escHtml(r.closeTimeLocal)}</div>` : ''}
+      ${showWarn ? `<div class="sn-notice ${cw.level === 'MISSED' ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(cw.message)}</span></div>` : ''}
+      <div class="sn-sheet-actions">
+        <button type="button" class="sn-btn is-primary is-lg" data-act="start-nav">${I.directions(19)}<span>Start</span></button>
+        ${isDebug ? `<button type="button" class="sn-btn is-lg" data-act="start-sim">Sim</button>` : ''}
+        <button type="button" class="sn-btn is-lg" data-act="toggle-preview-steps">${previewDetent === 'expanded' ? 'Hide Details' : 'Details'}</button>
+      </div>
+      ${routeProfileHtml}
+      ${previewDetent === 'expanded' ? renderStepsListHtml(r.steps) : ''}
+    `;
+  }
+
+  function renderDirections() {
+    const r = state && state.previewRoute;
+    const tgt = state && state.previewTarget;
+    if (!r && !tgt) return '';
+    const prefs = (state && state.prefs) || {};
 
     return `
       <div class="sn-top-stack">
@@ -1399,116 +1922,139 @@
           <div class="sn-dir-row">
             <button type="button" class="sn-icon-btn" data-act="dismiss-preview" aria-label="Back to explore">${I.back(22)}</button>
             <div class="sn-dir-fields">
-              <button type="button" class="sn-dir-field is-btn" data-act="open-start-picker" aria-label="Change start point">
-                <span class="sn-dir-label">From</span>
-                <span class="sn-dir-value">${escHtml(startVal)}</span>
-                ${I.chevronDown(16)}
-              </button>
-              ${viaRowHtml}
-              <div class="sn-dir-field">
-                <span class="sn-dir-label">To</span>
-                <span class="sn-dir-value">${escHtml(destLabel)}</span>
-              </div>
+              ${renderDirectionsFieldsHtml()}
             </div>
           </div>
           <div class="sn-dir-options-bar">
-            <button type="button" class="sn-seg-btn ${previewOptionsOpen ? 'is-active' : ''}" data-act="toggle-preview-options">
-              ${I.sliders(15)}
-              <span>Options</span>
-              ${previewOptionsOpen ? I.chevronUp(15) : I.chevronDown(15)}
-            </button>
-            ${!viaStop ? `<button type="button" class="sn-seg-btn" data-act="open-via-picker">+ Add stop</button>` : ''}
-            <span class="sn-card-sub" style="margin-left:auto">${escHtml(riderLabel)} · ${escHtml(DIFF_DISPLAY[prefs.maxDifficulty] || '2× Black')} · ${escHtml(preferLabel)}</span>
+            ${renderDirectionsOptionsBarHtml()}
           </div>
-          ${previewOptionsOpen ? `
-            <div class="sn-options-panel">
-              ${renderRoutingPrefsGroupsHtml(prefs, { includeVillageSide: true })}
-              <div class="sn-opt-group">
-                <div class="sn-opt-label">Lift queues</div>
-                <div class="sn-seg-row">
-                  ${CROWD_OPTIONS.map((c) => `<button type="button" class="sn-seg-btn ${prefs.crowdLevel === c.name ? 'is-active' : ''}" data-act="pref-crowd" data-val="${c.name}">${c.label}</button>`).join('')}
-                </div>
-              </div>
-            </div>
-          ` : ''}
+          ${previewOptionsOpen ? `<div class="sn-options-panel">${renderDirectionsOptionsPanelInnerHtml(prefs)}</div>` : ''}
         </div>
       </div>
 
       <section class="sn-sheet ${previewDetent === 'expanded' && r ? 'is-expanded' : ''}" data-sheet="directions" aria-label="Route preview">
         <div class="sn-sheet-handle" data-handle="directions" role="button" tabindex="0" aria-label="Expand or collapse route steps"></div>
         <div class="sn-sheet-content">
-          ${r ? `
-            ${altRowsHtml || `
-              <div class="sn-preview-headline">
-                <span class="sn-eta-big">${escHtml(formatEtaMin(r.totalDurationSec))}</span>
-                <span class="sn-preview-meta">
-                  <span>${escHtml(formatDist(r.totalDistanceM))}</span>
-                  <span>·</span>
-                  <span>${r.liftCount} ${r.liftCount === 1 ? 'lift' : 'lifts'}</span>
-                  ${r.maxDifficulty ? `<span>·</span>${I.diffIcon(r.maxDifficulty, 13)}<span>${escHtml(DIFF_DISPLAY[r.maxDifficulty] || r.maxDifficulty)}</span>` : ''}
-                </span>
-              </div>
-              ${viaStop ? `<div class="sn-row-badges" style="margin-top:4px"><span class="sn-badge is-groomed">Via ${escHtml(viaStop.label)}</span></div>` : ''}
-            `}
-            ${statsStripHtml}
-            ${r.arrivalLocal && r.closeTimeLocal ? `<div class="sn-sheet-sub">Arrive ${escHtml(r.arrivalLocal)} · lifts close ${escHtml(r.closeTimeLocal)}</div>` : ''}
-            ${showWarn ? `<div class="sn-notice ${cw.level === 'MISSED' ? 'is-danger' : ''}">${I.warning(17)}<span>${escHtml(cw.message)}</span></div>` : ''}
-            <div class="sn-sheet-actions">
-              <button type="button" class="sn-btn is-primary is-lg" data-act="start-nav">${I.directions(19)}<span>Start</span></button>
-              ${isDebug ? `<button type="button" class="sn-btn is-lg" data-act="start-sim">Sim</button>` : ''}
-              <button type="button" class="sn-btn is-lg" data-act="toggle-preview-steps">${previewDetent === 'expanded' ? 'Hide Details' : 'Details'}</button>
-            </div>
-            ${routeProfileHtml}
-            ${previewDetent === 'expanded' ? renderStepsListHtml(r.steps) : ''}
-          ` : `
-            <div class="sn-unroutable-box">
-              <div class="sn-notice is-danger" style="margin-top:0">${I.warning(17)}<span>${escHtml((state && state.previewError) || `No open route to ${destLabel} with current filters or closures.`)}</span></div>
-              <div class="sn-sheet-actions">
-                <button type="button" class="sn-btn is-primary is-lg" data-act="open-start-picker">Change start</button>
-                ${state && state.customStartNodeId ? `<button type="button" class="sn-btn is-lg" data-act="reset-auto-start">Reset to Auto</button>` : ''}
-                <button type="button" class="sn-btn is-lg" data-act="toggle-preview-options">Route options</button>
-              </div>
-            </div>
-          `}
+          ${renderDirectionsSheetContentHtml()}
         </div>
       </section>
+    `;
+  }
+
+  function renderArrivalSheetContentHtml(arr) {
+    const st = (state && state.status) || {};
+    const prefs = (state && state.prefs) || {};
+    const suggestions = computeArrivalSuggestions(catalog.items, arr, st, prefs, catalog.primaryLodgePoiId || 'poi:day-lodge');
+    return `
+      <div class="sn-sheet-header">
+        <div style="min-width:0;flex:1">
+          <div class="sn-row-badges" style="margin-bottom:4px"><span class="sn-badge is-open">Arrived</span></div>
+          <h2 class="sn-sheet-title">${escHtml(arr.destinationLabel)}</h2>
+          <p class="sn-sheet-sub">${suggestions.length ? 'Next run from here' : 'Ready for your next route'}</p>
+        </div>
+        <button type="button" class="sn-icon-btn" data-act="dismiss-arrival" aria-label="Dismiss arrival card">${I.close(20)}</button>
+      </div>
+      ${suggestions.length ? `
+        <div class="sn-arrival-list">
+          ${suggestions.map((sg) => {
+            if (sg.kind === 'poi') {
+              return `<button type="button" class="sn-arrival-row" data-act="arrival-pick" data-dest-id="${escHtml(sg.destNodeId)}" data-dest-label="Day Lodge">${I.lodge(18)}<span class="sn-row-main"><span class="sn-row-title">${escHtml(sg.name)}</span></span></button>`;
+            }
+            return `<button type="button" class="sn-arrival-row" data-act="arrival-pick" data-dest-id="${escHtml(sg.destNodeId)}" data-dest-label="${escHtml('Bottom of ' + sg.name)}" data-via-node="${escHtml(sg.viaStop.nodeId)}" data-via-label="${escHtml(sg.name)}" data-via-trail="${escHtml(sg.viaStop.trailId)}">${I.diffIcon(sg.difficulty, 15)}<span class="sn-row-main"><span class="sn-row-title">${escHtml(sg.name)}</span></span>${sg.isGroomed ? `<span class="sn-badge is-groomed">Groomed</span>` : ''}</button>`;
+          }).join('')}
+        </div>
+      ` : ''}
+      <div class="sn-sheet-actions">
+        <button type="button" class="sn-btn is-primary is-lg" data-act="dismiss-arrival">Done</button>
+      </div>
     `;
   }
 
   function renderArrivalCard() {
     const arr = state && state.arrivalInfo;
     if (!arr) return '';
-    const st = (state && state.status) || {};
-    const prefs = (state && state.prefs) || {};
-    const suggestions = computeArrivalSuggestions(catalog.items, arr, st, prefs, catalog.primaryLodgePoiId || 'poi:day-lodge');
     return `
       ${renderRightRail()}
       <section class="sn-sheet sn-arrival-sheet" data-sheet="arrival" aria-label="Arrived">
-        <div class="sn-sheet-content" style="padding-top:14px">
-          <div class="sn-sheet-header">
-            <div style="min-width:0;flex:1">
-              <div class="sn-row-badges" style="margin-bottom:4px"><span class="sn-badge is-open">Arrived</span></div>
-              <h2 class="sn-sheet-title">${escHtml(arr.destinationLabel)}</h2>
-              <p class="sn-sheet-sub">${suggestions.length ? 'Next run from here' : 'Ready for your next route'}</p>
-            </div>
-            <button type="button" class="sn-icon-btn" data-act="dismiss-arrival" aria-label="Dismiss arrival card">${I.close(20)}</button>
-          </div>
-          ${suggestions.length ? `
-            <div class="sn-arrival-list">
-              ${suggestions.map((sg) => {
-                if (sg.kind === 'poi') {
-                  return `<button type="button" class="sn-arrival-row" data-act="arrival-pick" data-dest-id="${escHtml(sg.destNodeId)}" data-dest-label="Day Lodge">${I.lodge(18)}<span class="sn-row-main"><span class="sn-row-title">${escHtml(sg.name)}</span></span></button>`;
-                }
-                return `<button type="button" class="sn-arrival-row" data-act="arrival-pick" data-dest-id="${escHtml(sg.destNodeId)}" data-dest-label="${escHtml('Bottom of ' + sg.name)}" data-via-node="${escHtml(sg.viaStop.nodeId)}" data-via-label="${escHtml(sg.name)}" data-via-trail="${escHtml(sg.viaStop.trailId)}">${I.diffIcon(sg.difficulty, 15)}<span class="sn-row-main"><span class="sn-row-title">${escHtml(sg.name)}</span></span>${sg.isGroomed ? `<span class="sn-badge is-groomed">Groomed</span>` : ''}</button>`;
-              }).join('')}
-            </div>
-          ` : ''}
-          <div class="sn-sheet-actions">
-            <button type="button" class="sn-btn is-primary is-lg" data-act="dismiss-arrival">Done</button>
-          </div>
+        <div class="sn-sheet-handle" data-handle="arrival" aria-hidden="true"></div>
+        <div class="sn-sheet-content">
+          ${renderArrivalSheetContentHtml(arr)}
         </div>
       </section>
     `;
+  }
+
+  function computeNavProgressInfo(nav) {
+    const route = nav && nav.route;
+    if (!route || !Array.isArray(route.profileLegs) || route.profileLegs.length === 0) return null;
+    const theme = (state && state.theme) || 'dark';
+    const cacheKey = `${route.routeId || 'r'}|${theme}`;
+    let builtStrip = navStripCache.get(cacheKey);
+    if (!builtStrip) {
+      builtStrip = buildNavProgressStrip(route.profileLegs);
+      if (navStripCache.size >= 8) {
+        const oldest = navStripCache.keys().next().value;
+        navStripCache.delete(oldest);
+      }
+      navStripCache.set(cacheKey, builtStrip);
+    }
+    if (!builtStrip || !builtStrip.model) return null;
+    const alongM = Number.isFinite(Number(nav.alongRouteM))
+      ? Number(nav.alongRouteM)
+      : Math.max(0, Number(route.totalDistanceM || 0) - Number(nav.remainingDistanceM || 0));
+    const pct = routeAlongToXPct(builtStrip.model, alongM);
+    return { cacheKey, svgHtml: builtStrip.svgHtml, pct };
+  }
+
+  function renderNavProgressStripHtml(info) {
+    if (!info) return '';
+    return `
+      <div class="sn-nav-progress-strip" data-route-key="${escHtml(info.cacheKey)}" aria-hidden="true">
+        ${info.svgHtml}
+        <div class="sn-nav-progress-dim" style="width:${info.pct.toFixed(1)}%"></div>
+        <div class="sn-nav-progress-cursor" style="left:${info.pct.toFixed(1)}%"></div>
+      </div>
+    `;
+  }
+
+  function getNavDrawerContentSig(nav) {
+    const route = nav && nav.route;
+    const steps = (route && route.steps) || [];
+    const theme = (state && state.theme) || 'dark';
+    return `${(route && route.routeId) || ''}|${profileChartMode}|${steps.length}|${theme}`;
+  }
+
+  function renderNavStepsDrawerBodyHtml(nav) {
+    const route = nav && nav.route;
+    const routeSteps = (route && route.steps) || [];
+    let navProfileHtml = '';
+    if (route && Array.isArray(route.profileLegs) && route.profileLegs.length > 0) {
+      const fullBuilt = buildRouteProfile(route.profileLegs, profileChartMode);
+      if (fullBuilt.model) activeProfileModels.route = fullBuilt.model;
+      else delete activeProfileModels.route;
+      navProfileHtml = fullBuilt.html;
+    } else {
+      delete activeProfileModels.route;
+    }
+    return `${navProfileHtml}${renderStepsListHtml(routeSteps)}`;
+  }
+
+  function renderNavStepsDrawerHtml(nav) {
+    const voiceOn = Boolean(state && state.voiceEnabled);
+    const sig = getNavDrawerContentSig(nav);
+    return `
+      <div class="sn-nav-steps-drawer" data-content-sig="${escHtml(sig)}">
+        <div class="sn-nav-drawer-tools">
+          <button type="button" class="sn-btn" data-act="force-reroute">${I.refresh(16)}<span>Reroute</span></button>
+          <button type="button" class="sn-btn ${voiceOn ? 'is-primary' : ''}" data-act="toggle-voice">${voiceOn ? I.voiceOn(16) : I.voiceOff(16)}<span>${voiceOn ? 'Voice on' : 'Muted'}</span></button>
+        </div>
+        <div class="sn-nav-drawer-body">${renderNavStepsDrawerBodyHtml(nav)}</div>
+      </div>
+    `;
+  }
+
+  function renderRecenterPillHtml() {
+    return `<button type="button" class="sn-recenter-pill" data-act="recenter">${I.locate(18)}<span>Recenter</span></button>`;
   }
 
   function renderActiveNav() {
@@ -1519,61 +2065,26 @@
     const isOff = nav.motionState === 'OFF_ROUTE_PENDING';
     const isLift = Boolean(nav.activeLiftId) || nav.motionState === 'RIDING_LIFT';
     const route = nav.route || null;
-    const routeSteps = (route && route.steps) || [];
-    const voiceOn = Boolean(state && state.voiceEnabled);
-
-    let progressStripHtml = '';
-    let navProfileHtml = '';
-    if (route && Array.isArray(route.profileLegs) && route.profileLegs.length > 0) {
-      const theme = (state && state.theme) || 'dark';
-      const cacheKey = `${route.routeId || 'r'}|${theme}`;
-      let builtStrip = navStripCache.get(cacheKey);
-      if (!builtStrip) {
-        builtStrip = buildNavProgressStrip(route.profileLegs);
-        if (navStripCache.size >= 8) {
-          const oldest = navStripCache.keys().next().value;
-          navStripCache.delete(oldest);
-        }
-        navStripCache.set(cacheKey, builtStrip);
-      }
-      if (builtStrip && builtStrip.model) {
-        const alongM = Number.isFinite(Number(nav.alongRouteM))
-          ? Number(nav.alongRouteM)
-          : Math.max(0, Number(route.totalDistanceM || 0) - Number(nav.remainingDistanceM || 0));
-        const pct = routeAlongToXPct(builtStrip.model, alongM);
-        progressStripHtml = `
-          <div class="sn-nav-progress-strip" aria-hidden="true">
-            ${builtStrip.svgHtml}
-            <div class="sn-nav-progress-dim" style="width:${pct.toFixed(1)}%"></div>
-            <div class="sn-nav-progress-cursor" style="left:${pct.toFixed(1)}%"></div>
-          </div>
-        `;
-      }
-      if (navStepsOpen) {
-        const fullBuilt = buildRouteProfile(route.profileLegs, profileChartMode);
-        if (fullBuilt.model) activeProfileModels.route = fullBuilt.model;
-        navProfileHtml = fullBuilt.html;
-      }
-    }
+    const progressInfo = computeNavProgressInfo(nav);
 
     return `
       <div class="sn-top-stack">
         <div class="sn-maneuver-card">
           <div class="sn-maneuver-main">
-            <div class="sn-maneuver-arrow">${I.navArrow(cur.action, 36)}</div>
+            <div class="sn-maneuver-arrow" data-action="${escHtml(cur.action)}">${I.navArrow(cur.action, 36)}</div>
             <div class="sn-maneuver-text">
               <div class="sn-maneuver-dist">${escHtml(formatDist(nav.distanceToNextStepM))}</div>
               <div class="sn-maneuver-title">${escHtml(cur.title)}</div>
             </div>
           </div>
           <div class="sn-maneuver-then">
-            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nxt ? `Then: ${escHtml(nxt.title)}` : 'Heading to destination'}</span>
+            <span class="sn-maneuver-then-text" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nxt ? `Then: ${escHtml(nxt.title)}` : 'Heading to destination'}</span>
             ${isOff ? `<span class="sn-nav-pill-state is-off">Off route</span>` : isLift && nav.liftEtaSec != null ? `<span class="sn-nav-pill-state">Lift ${escHtml(formatEtaMin(nav.liftEtaSec))}</span>` : ''}
           </div>
         </div>
       </div>
 
-      ${followPaused ? `<button type="button" class="sn-recenter-pill" data-act="recenter">${I.locate(18)}<span>Recenter</span></button>` : ''}
+      ${followPaused ? renderRecenterPillHtml() : ''}
 
       <section class="sn-nav-bottom" aria-label="Active navigation summary">
         <div class="sn-nav-bottom-main">
@@ -1584,22 +2095,13 @@
             </div>
             <button type="button" class="sn-nav-end-btn" data-act="stop-nav" aria-label="End navigation">${I.close(22)}</button>
           </div>
-          ${progressStripHtml}
+          ${renderNavProgressStripHtml(progressInfo)}
           <div class="sn-nav-controls">
             <button type="button" class="sn-btn" data-act="mark-seg-closed">${I.warning(16)}<span>Mark closed</span></button>
-            <button type="button" class="sn-btn ${navStepsOpen ? 'is-primary' : ''}" data-act="toggle-nav-steps">${navStepsOpen ? I.chevronDown(16) : I.chevronUp(16)}<span>Steps</span></button>
+            <button type="button" class="sn-btn ${navStepsOpen ? 'is-primary' : ''}" data-act="toggle-nav-steps"><span class="sn-chev-rot ${navStepsOpen ? 'is-open' : ''}">${I.chevronUp(16)}</span><span>Steps</span></button>
           </div>
         </div>
-        ${navStepsOpen ? `
-          <div class="sn-nav-steps-drawer">
-            <div class="sn-nav-drawer-tools">
-              <button type="button" class="sn-btn" data-act="force-reroute">${I.refresh(16)}<span>Reroute</span></button>
-              <button type="button" class="sn-btn ${voiceOn ? 'is-primary' : ''}" data-act="toggle-voice">${voiceOn ? I.voiceOn(16) : I.voiceOff(16)}<span>${voiceOn ? 'Voice on' : 'Muted'}</span></button>
-            </div>
-            ${navProfileHtml}
-            ${renderStepsListHtml(routeSteps)}
-          </div>
-        ` : ''}
+        ${navStepsOpen ? renderNavStepsDrawerHtml(nav) : ''}
       </section>
     `;
   }
@@ -1944,74 +2446,863 @@
     return '';
   }
 
-  function patchSearchResultsOnly() {
-    const container = document.getElementById('sn-search-results');
-    if (container) container.innerHTML = buildSearchResultsHtml();
-    const clearBtn = document.getElementById('sn-search-clear');
-    if (clearBtn) clearBtn.classList.toggle('sn-hidden', !searchQuery);
+  function getToastSig() {
+    const undo = state && state.undoAction;
+    const toast = state && state.toast;
+    if (undo && undo.label) {
+      return `undo|${undo.kind || ''}|${undo.label}|${undo.cta || 'Undo'}`;
+    }
+    if (toast && toast.message) {
+      return `toast|${toast.message}`;
+    }
+    return '';
+  }
+
+  function syncToastLayer() {
+    const nextSig = getToastSig();
+    const mode = currentScreenMode();
+    const isHigh = mode === 'activeNav' || mode === 'place' || mode === 'directions' || mode === 'arrival';
+    const liveToast = toastLayer.querySelector('.sn-toast:not([data-closing])');
+
+    if (nextSig === mountedToastSig) {
+      if (liveToast) {
+        liveToast.classList.toggle('is-high', isHigh);
+      }
+      return;
+    }
+
+    if (liveToast) {
+      animateExitAndRemove(liveToast, { maxWaitMs: 180 });
+    }
+    mountedToastSig = nextSig;
+    if (nextSig) {
+      const nextEl = htmlToEl(renderToast());
+      if (nextEl) toastLayer.appendChild(nextEl);
+    }
+  }
+
+  function syncNavBottomHeight() {
+    const navBottom = stageLayer.querySelector('.sn-nav-bottom:not([data-closing])');
+    if (navBottom && navBottom.offsetHeight > 0) {
+      uiRoot.style.setProperty('--sn-nav-bottom-h', `${navBottom.offsetHeight}px`);
+    } else {
+      uiRoot.style.removeProperty('--sn-nav-bottom-h');
+    }
+  }
+
+  function detachNavBottomResizeObserver() {
+    if (navResizeObserver) {
+      try { navResizeObserver.disconnect(); } catch (_e) {}
+      navResizeObserver = null;
+    }
+    uiRoot.style.removeProperty('--sn-nav-bottom-h');
+  }
+
+  function attachNavBottomResizeObserver(navBottom) {
+    detachNavBottomResizeObserver();
+    syncNavBottomHeight();
+    if (!navBottom || typeof ResizeObserver !== 'function') return;
+    navResizeObserver = new ResizeObserver(() => {
+      syncNavBottomHeight();
+    });
+    navResizeObserver.observe(navBottom);
+  }
+
+  function cancelActiveSheetDrag() {
+    if (typeof activeDragCleanup === 'function') {
+      const fn = activeDragCleanup;
+      activeDragCleanup = null;
+      fn();
+    }
+  }
+
+  function cancelOverlaySwipe() {
+    if (typeof overlaySwipeCleanup === 'function') {
+      const fn = overlaySwipeCleanup;
+      overlaySwipeCleanup = null;
+      fn();
+    }
+  }
+
+  function clearBackGestureTarget(flushFirst = false) {
+    if (!activeBackGesture) return;
+    const { el, scrimEl } = activeBackGesture;
+    activeBackGesture = null;
+    if (el) {
+      el.classList.remove('is-swiping-back');
+      if (flushFirst) void el.offsetWidth;
+      el.style.transform = '';
+      el.style.opacity = '';
+    }
+    if (scrimEl) {
+      scrimEl.classList.remove('is-swiping-back');
+      if (flushFirst) void scrimEl.offsetWidth;
+      scrimEl.style.opacity = '';
+    }
+  }
+
+  function setSheetDetent(kind, nextDetent) {
+    if (kind === 'place') {
+      const target = nextDetent === 'half' ? 'half' : 'peek';
+      if (placeDetent === target) return;
+      placeDetent = target;
+      syncCanGoBack();
+      const sheetEl = stageLayer.querySelector('[data-sheet="place"]:not([data-closing])');
+      if (sheetEl) {
+        animateHeightResize(
+          sheetEl,
+          () => {
+            sheetEl.classList.toggle('is-half', placeDetent === 'half');
+          },
+          { expand: placeDetent === 'half', openDuration: 200, closeDuration: 170 },
+        );
+      }
+      applySettledPadding(true);
+      return;
+    }
+    if (kind === 'directions') {
+      const target = nextDetent === 'expanded' ? 'expanded' : 'peek';
+      if (previewDetent === target) return;
+      previewDetent = target;
+      syncCanGoBack();
+      const sheetEl = stageLayer.querySelector('[data-sheet="directions"]:not([data-closing])');
+      if (sheetEl) {
+        const r = state && state.previewRoute;
+        animateHeightResize(
+          sheetEl,
+          () => {
+            sheetEl.classList.toggle('is-expanded', previewDetent === 'expanded' && Boolean(r));
+            const contentEl = sheetEl.querySelector('.sn-sheet-content');
+            if (contentEl) {
+              if (previewDetent === 'peek') contentEl.scrollTop = 0;
+              const nextHtml = renderDirectionsSheetContentHtml();
+              contentEl._lastHtml = nextHtml;
+              contentEl.innerHTML = nextHtml;
+              wireProfileScrub(contentEl);
+            }
+          },
+          { expand: previewDetent === 'expanded', openDuration: 200, closeDuration: 170 },
+        );
+      }
+      applySettledPadding(true);
+    }
+  }
+
+  function dismissSheetAnimated(sheetEl, kind) {
+    cancelActiveSheetDrag();
+    const fKey = kind === 'place' && state && state.inspectedFeature
+      ? `${state.inspectedFeature.kind}:${state.inspectedFeature.id}`
+      : null;
+    lastDismissedSheet = { kind, untilMs: Date.now() + 300, featureKey: fKey };
+    if (sheetEl && sheetEl.parentNode && !sheetEl.hasAttribute('data-closing')) {
+      const hadInline = Boolean(sheetEl.style.transform || sheetEl.style.opacity);
+      sheetEl.classList.remove('is-dragging', 'is-swiping-back');
+      if (hadInline) void sheetEl.offsetWidth;
+      sheetEl.style.transform = '';
+      sheetEl.style.opacity = '';
+      animateExitAndRemove(sheetEl, { maxWaitMs: 185 });
+    }
+    if (kind === 'place') {
+      placeDetent = 'peek';
+      syncCanGoBack();
+      send({ type: 'dismissInspect' });
+    } else if (kind === 'directions') {
+      previewDetent = 'peek';
+      previewOptionsOpen = false;
+      syncCanGoBack();
+      send({ type: 'dismissPreview' });
+    } else if (kind === 'arrival') {
+      syncCanGoBack();
+      send({ type: 'dismissArrival' });
+    }
+  }
+
+  function togglePreviewOptionsPanel(nextOpen) {
+    const want = Boolean(nextOpen);
+    if (previewOptionsOpen === want) return;
+    previewOptionsOpen = want;
+    syncCanGoBack();
+    const dirCard = stageLayer.querySelector('.sn-top-stack:not([data-closing]) .sn-dir-card');
+    if (dirCard) {
+      const optBtn = dirCard.querySelector('[data-act="toggle-preview-options"]');
+      if (optBtn) {
+        optBtn.classList.toggle('is-active', want);
+        const chev = optBtn.querySelector('.sn-chev-rot');
+        if (chev) chev.classList.toggle('is-open', want);
+      }
+      const optBar = dirCard.querySelector('.sn-dir-options-bar');
+      if (optBar) optBar._lastHtml = null;
+      let panel = dirCard.querySelector('.sn-options-panel');
+      if (want) {
+        const prefs = (state && state.prefs) || {};
+        const nextPanelHtml = renderDirectionsOptionsPanelInnerHtml(prefs);
+        if (!panel) {
+          panel = document.createElement('div');
+          panel.className = 'sn-options-panel';
+        }
+        panel._lastHtml = nextPanelHtml;
+        panel.innerHTML = nextPanelHtml;
+        animateCollapsiblePanel(dirCard, panel, true);
+      } else if (panel) {
+        animateCollapsiblePanel(dirCard, panel, false);
+      }
+    }
+    applySettledPadding(true);
+  }
+
+  function toggleNavStepsDrawer(nextOpen) {
+    const want = Boolean(nextOpen);
+    if (navStepsOpen === want) return;
+    navStepsOpen = want;
+    syncCanGoBack();
+    const navBottom = stageLayer.querySelector('.sn-nav-bottom:not([data-closing])');
+    if (navBottom) {
+      const stepsBtn = navBottom.querySelector('[data-act="toggle-nav-steps"]');
+      if (stepsBtn) {
+        stepsBtn.classList.toggle('is-primary', want);
+        const chev = stepsBtn.querySelector('.sn-chev-rot');
+        if (chev) chev.classList.toggle('is-open', want);
+      }
+      let drawer = navBottom.querySelector('.sn-nav-steps-drawer');
+      if (want) {
+        const nav = state && state.activeNav;
+        if (!drawer && nav) {
+          drawer = htmlToEl(renderNavStepsDrawerHtml(nav));
+          if (drawer) {
+            wireProfileScrub(drawer);
+            wireStepsDrawerDrag(drawer);
+          }
+        }
+        if (drawer) {
+          animateCollapsiblePanel(navBottom, drawer, true, { onDone: syncNavBottomHeight });
+        }
+      } else if (drawer) {
+        animateCollapsiblePanel(navBottom, drawer, false, { onDone: syncNavBottomHeight });
+      }
+      syncNavBottomHeight();
+    }
+    applySettledPadding(true);
   }
 
   function wireSheetDrag(sheetEl, kind) {
-    const handle = sheetEl.querySelector(`[data-handle="${kind}"]`);
-    if (!handle) return;
-    let dragging = false;
+    if (!sheetEl || sheetEl._sheetDragWired) return;
+    sheetEl._sheetDragWired = true;
+    const contentEl = sheetEl.querySelector('.sn-sheet-content');
+
+    let activeSource = null; // null | 'pointer' | 'touch'
+    let pointerId = null;
+    let touchId = null;
+    let zone = null; // 'handle' | 'header' | 'content'
+    let locked = false;
+    let moved = false;
+    let suppressClick = false;
+    let startX = 0;
+    let startY = 0;
+    let prevY = 0;
+    let prevT = 0;
+    let lastRawDy = 0;
+    let velocity = 0;
+
+    const resetDragState = (clearStyles = true) => {
+      if (activeSource === 'pointer' && pointerId != null && sheetEl.hasPointerCapture && sheetEl.hasPointerCapture(pointerId)) {
+        try { sheetEl.releasePointerCapture(pointerId); } catch (_e) {}
+      }
+      activeSource = null;
+      pointerId = null;
+      touchId = null;
+      zone = null;
+      locked = false;
+      moved = false;
+      lastRawDy = 0;
+      velocity = 0;
+      if (clearStyles) {
+        sheetEl.classList.remove('is-dragging');
+        sheetEl.style.transform = '';
+        sheetEl.style.opacity = '';
+      }
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
+    };
+
+    const cleanup = () => resetDragState(true);
+
+    const resolveZone = (target) => {
+      if (!target || typeof target.closest !== 'function') return null;
+      if (target.closest('.sn-profile-plot')) return null;
+      if (target.closest('.sn-sheet-handle')) return 'handle';
+      if (target.closest('.sn-sheet-header')) {
+        if (target.closest('button, a, input, select, textarea, label, [data-act]')) return null;
+        return 'header';
+      }
+      if (target.closest('.sn-sheet-content')) {
+        if (target.closest('input, select, textarea, label')) return null;
+        return 'content';
+      }
+      return null;
+    };
+
+    const applyMove = (clientX, clientY, isTouch) => {
+      const dx = clientX - startX;
+      const rawDy = clientY - startY;
+
+      if (!locked) {
+        if (Math.abs(dx) <= 8 && Math.abs(rawDy) <= 8) return false;
+        if (Math.abs(dx) >= Math.abs(rawDy)) {
+          resetDragState(true);
+          return false;
+        }
+        if (zone === 'content') {
+          if (rawDy <= 0 || (contentEl && contentEl.scrollTop > 0)) {
+            resetDragState(true);
+            return false;
+          }
+        }
+        locked = true;
+        moved = true;
+        sheetEl.classList.add('is-dragging');
+        if (!isTouch && pointerId != null && sheetEl.setPointerCapture) {
+          try { sheetEl.setPointerCapture(pointerId); } catch (_e) {}
+        }
+      }
+
+      const now = performance.now();
+      const dt = Math.max(1, now - prevT);
+      velocity = (clientY - prevY) / dt;
+      prevY = clientY;
+      prevT = now;
+      lastRawDy = rawDy;
+
+      const detent = kind === 'place' ? placeDetent : (kind === 'directions' ? previewDetent : 'peek');
+      let visualDy;
+      if (rawDy < 0 && (kind === 'arrival' || detent === 'half' || detent === 'expanded')) {
+        visualDy = Math.max(-44, rawDy * 0.25);
+      } else if (rawDy < 0) {
+        visualDy = Math.max(-140, rawDy);
+      } else {
+        visualDy = Math.min(Math.max(240, sheetEl.offsetHeight || 360), rawDy);
+      }
+      sheetEl.style.transform = `translate3d(0, ${visualDy.toFixed(1)}px, 0)`;
+
+      if (rawDy > 0 && (kind === 'arrival' || detent === 'peek')) {
+        const sheetH = Math.max(180, sheetEl.offsetHeight || 240);
+        const fade = Math.max(0.65, 1 - (visualDy / sheetH) * 0.35);
+        sheetEl.style.opacity = fade.toFixed(3);
+      } else {
+        sheetEl.style.opacity = '';
+      }
+      return true;
+    };
+
+    const commitFinish = (cancelled) => {
+      const wasZone = zone;
+      const wasMoved = moved;
+      const finalDy = lastRawDy;
+      const finalVel = velocity;
+
+      if (cancelled) {
+        resetDragState(true);
+        return;
+      }
+
+      if (wasMoved) suppressClick = true;
+
+      const detent = kind === 'place' ? placeDetent : (kind === 'directions' ? previewDetent : 'peek');
+      const decision = computeSheetDragDecision({
+        kind,
+        detent,
+        dy: finalDy,
+        velocity: finalVel,
+        moved: wasMoved,
+        fromHandle: wasZone === 'handle',
+      });
+
+      if (decision.action === 'dismiss') {
+        resetDragState(false);
+        haptic('tick');
+        dismissSheetAnimated(sheetEl, kind);
+        return;
+      }
+
+      resetDragState(true);
+      if (decision.action === 'toggleDetent') {
+        haptic('tick');
+        if (kind === 'place') setSheetDetent('place', placeDetent === 'peek' ? 'half' : 'peek');
+        else if (kind === 'directions') setSheetDetent('directions', previewDetent === 'peek' ? 'expanded' : 'peek');
+      } else if (decision.action === 'expand') {
+        haptic('tick');
+        if (kind === 'place') setSheetDetent('place', 'half');
+        else if (kind === 'directions') setSheetDetent('directions', 'expanded');
+      } else if (decision.action === 'collapseToPeek') {
+        haptic('tick');
+        setSheetDetent(kind, 'peek');
+      }
+    };
+
+    const findTouch = (list, id) => {
+      for (const t of Array.from(list || [])) {
+        if (t.identifier === id) return t;
+      }
+      return null;
+    };
+
+    // Mouse / Pen drag via Pointer Events (touch handled below via Touch Events to avoid Chromium pan pointercancel)
+    sheetEl.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType === 'touch') return;
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (activeSource !== null || sheetEl.hasAttribute('data-closing')) return;
+      const z = resolveZone(ev.target);
+      if (!z) return;
+
+      activeSource = 'pointer';
+      pointerId = ev.pointerId;
+      zone = z;
+      locked = false;
+      moved = false;
+      suppressClick = false;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      prevY = ev.clientY;
+      prevT = performance.now();
+      lastRawDy = 0;
+      velocity = 0;
+      activeDragCleanup = cleanup;
+
+      if (zone === 'handle' && sheetEl.setPointerCapture) {
+        try { sheetEl.setPointerCapture(pointerId); } catch (_e) {}
+      }
+    });
+
+    sheetEl.addEventListener('pointermove', (ev) => {
+      if (activeSource !== 'pointer' || ev.pointerId !== pointerId) return;
+      applyMove(ev.clientX, ev.clientY, false);
+    });
+
+    sheetEl.addEventListener('pointerup', (ev) => {
+      if (activeSource !== 'pointer' || ev.pointerId !== pointerId) return;
+      commitFinish(false);
+    });
+
+    sheetEl.addEventListener('pointercancel', (ev) => {
+      if (activeSource !== 'pointer' || ev.pointerId !== pointerId) return;
+      commitFinish(true);
+    });
+
+    // Touch drag via Touch Events ({ passive: false } on touchmove prevents browser scroll hijack once locked)
+    sheetEl.addEventListener('touchstart', (ev) => {
+      if (sheetEl.hasAttribute('data-closing')) return;
+      if ((ev.touches ? ev.touches.length : 0) !== 1) {
+        if (activeSource === 'touch') resetDragState(true);
+        return;
+      }
+      if (activeSource !== null) return;
+      const z = resolveZone(ev.target);
+      if (!z) return;
+      const t = ev.touches[0];
+
+      activeSource = 'touch';
+      touchId = t.identifier;
+      zone = z;
+      locked = false;
+      moved = false;
+      suppressClick = false;
+      startX = t.clientX;
+      startY = t.clientY;
+      prevY = t.clientY;
+      prevT = performance.now();
+      lastRawDy = 0;
+      velocity = 0;
+      activeDragCleanup = cleanup;
+    }, { passive: true });
+
+    sheetEl.addEventListener('touchmove', (ev) => {
+      if (activeSource !== 'touch') return;
+      if ((ev.touches ? ev.touches.length : 0) !== 1) {
+        resetDragState(true);
+        return;
+      }
+      const t = findTouch(ev.touches, touchId);
+      if (!t) return;
+      const isLocked = applyMove(t.clientX, t.clientY, true);
+      if (isLocked && ev.cancelable) {
+        ev.preventDefault();
+      }
+    }, { passive: false });
+
+    sheetEl.addEventListener('touchend', (ev) => {
+      if (activeSource !== 'touch') return;
+      const t = findTouch(ev.changedTouches, touchId);
+      if (!t) return;
+      commitFinish(false);
+    }, { passive: true });
+
+    sheetEl.addEventListener('touchcancel', () => {
+      if (activeSource !== 'touch') return;
+      commitFinish(true);
+    }, { passive: true });
+
+    sheetEl.addEventListener('click', (ev) => {
+      if (suppressClick) {
+        suppressClick = false;
+        ev.stopPropagation();
+        ev.preventDefault();
+      }
+    }, true);
+  }
+
+  function wireStepsDrawerDrag(drawerEl) {
+    if (!drawerEl || drawerEl._stepsDragWired) return;
+    drawerEl._stepsDragWired = true;
+    let activeSource = null; // null | 'pointer' | 'touch'
+    let pointerId = null;
+    let touchId = null;
+    let locked = false;
+    let suppressClick = false;
+    let startX = 0;
     let startY = 0;
     let prevY = 0;
     let prevT = 0;
     let lastDy = 0;
     let velocity = 0;
-    let moved = false;
 
-    handle.addEventListener('pointerdown', (ev) => {
-      dragging = true;
-      moved = false;
+    const reset = () => {
+      if (activeSource === 'pointer' && pointerId != null && drawerEl.hasPointerCapture && drawerEl.hasPointerCapture(pointerId)) {
+        try { drawerEl.releasePointerCapture(pointerId); } catch (_e) {}
+      }
+      activeSource = null;
+      pointerId = null;
+      touchId = null;
+      locked = false;
+      lastDy = 0;
+      velocity = 0;
+      drawerEl.classList.remove('is-dragging');
+      drawerEl.style.transform = '';
+      drawerEl.style.opacity = '';
+      if (activeDragCleanup === reset) activeDragCleanup = null;
+    };
+
+    const applyMove = (clientX, clientY, isTouch) => {
+      const dx = clientX - startX;
+      const dy = clientY - startY;
+      if (!locked) {
+        if (Math.abs(dx) <= 8 && Math.abs(dy) <= 8) return false;
+        if (Math.abs(dx) >= Math.abs(dy) || dy <= 0 || drawerEl.scrollTop > 0) {
+          reset();
+          return false;
+        }
+        locked = true;
+        drawerEl.classList.add('is-dragging');
+        if (!isTouch && pointerId != null && drawerEl.setPointerCapture) {
+          try { drawerEl.setPointerCapture(pointerId); } catch (_e) {}
+        }
+      }
+      const now = performance.now();
+      const dt = Math.max(1, now - prevT);
+      velocity = (clientY - prevY) / dt;
+      prevY = clientY;
+      prevT = now;
+      lastDy = Math.max(0, Math.min(180, dy));
+      drawerEl.style.transform = `translate3d(0, ${lastDy.toFixed(1)}px, 0)`;
+      drawerEl.style.opacity = Math.max(0.65, 1 - lastDy / 240).toFixed(3);
+      return true;
+    };
+
+    const commitFinish = (cancelled) => {
+      const wasLocked = locked;
+      const dy = lastDy;
+      const vel = velocity;
+      reset();
+      if (wasLocked) suppressClick = true;
+      if (!cancelled && wasLocked && (dy > 60 || vel > 0.45)) {
+        haptic('tick');
+        toggleNavStepsDrawer(false);
+      }
+    };
+
+    const findTouch = (list, id) => {
+      for (const t of Array.from(list || [])) {
+        if (t.identifier === id) return t;
+      }
+      return null;
+    };
+
+    drawerEl.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType === 'touch') return;
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (activeSource !== null) return;
+      const target = ev.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('.sn-profile-plot, input, select, textarea')) return;
+      activeSource = 'pointer';
+      pointerId = ev.pointerId;
+      locked = false;
+      suppressClick = false;
+      startX = ev.clientX;
       startY = ev.clientY;
       prevY = ev.clientY;
       prevT = performance.now();
       lastDy = 0;
       velocity = 0;
-      sheetEl.classList.add('is-dragging');
-      if (handle.setPointerCapture) {
-        try { handle.setPointerCapture(ev.pointerId); } catch (_e) {}
-      }
+      activeDragCleanup = reset;
     });
 
-    handle.addEventListener('pointermove', (ev) => {
-      if (!dragging) return;
-      const now = performance.now();
-      const dt = Math.max(1, now - prevT);
-      velocity = (ev.clientY - prevY) / dt;
-      prevY = ev.clientY;
-      prevT = now;
-      lastDy = Math.max(-140, Math.min(200, ev.clientY - startY));
-      if (Math.abs(lastDy) > 6) moved = true;
-      sheetEl.style.transform = `translate3d(0, ${lastDy}px, 0)`;
+    drawerEl.addEventListener('pointermove', (ev) => {
+      if (activeSource !== 'pointer' || ev.pointerId !== pointerId) return;
+      applyMove(ev.clientX, ev.clientY, false);
     });
 
-    const finish = () => {
-      if (!dragging) return;
-      dragging = false;
-      sheetEl.classList.remove('is-dragging');
-      sheetEl.style.transform = '';
-      if (!moved) {
-        if (kind === 'place') placeDetent = placeDetent === 'peek' ? 'half' : 'peek';
-        else previewDetent = previewDetent === 'peek' ? 'expanded' : 'peek';
-      } else if (lastDy < -48 || velocity < -0.35) {
-        if (kind === 'place') placeDetent = 'half';
-        else previewDetent = 'expanded';
-      } else if (lastDy > 48 || velocity > 0.35) {
-        if (kind === 'place') placeDetent = 'peek';
-        else previewDetent = 'peek';
-      }
-      render();
-      applySettledPadding(true);
-    };
+    drawerEl.addEventListener('pointerup', (ev) => {
+      if (activeSource !== 'pointer' || ev.pointerId !== pointerId) return;
+      commitFinish(false);
+    });
 
-    handle.addEventListener('pointerup', finish);
-    handle.addEventListener('pointercancel', finish);
+    drawerEl.addEventListener('pointercancel', (ev) => {
+      if (activeSource !== 'pointer' || ev.pointerId !== pointerId) return;
+      commitFinish(true);
+    });
+
+    drawerEl.addEventListener('touchstart', (ev) => {
+      if ((ev.touches ? ev.touches.length : 0) !== 1) {
+        if (activeSource === 'touch') reset();
+        return;
+      }
+      if (activeSource !== null) return;
+      const target = ev.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('.sn-profile-plot, input, select, textarea')) return;
+      const t = ev.touches[0];
+      activeSource = 'touch';
+      touchId = t.identifier;
+      locked = false;
+      suppressClick = false;
+      startX = t.clientX;
+      startY = t.clientY;
+      prevY = t.clientY;
+      prevT = performance.now();
+      lastDy = 0;
+      velocity = 0;
+      activeDragCleanup = reset;
+    }, { passive: true });
+
+    drawerEl.addEventListener('touchmove', (ev) => {
+      if (activeSource !== 'touch') return;
+      if ((ev.touches ? ev.touches.length : 0) !== 1) {
+        reset();
+        return;
+      }
+      const t = findTouch(ev.touches, touchId);
+      if (!t) return;
+      const isLocked = applyMove(t.clientX, t.clientY, true);
+      if (isLocked && ev.cancelable) {
+        ev.preventDefault();
+      }
+    }, { passive: false });
+
+    drawerEl.addEventListener('touchend', (ev) => {
+      if (activeSource !== 'touch') return;
+      const t = findTouch(ev.changedTouches, touchId);
+      if (!t) return;
+      commitFinish(false);
+    }, { passive: true });
+
+    drawerEl.addEventListener('touchcancel', () => {
+      if (activeSource !== 'touch') return;
+      commitFinish(true);
+    }, { passive: true });
+
+    drawerEl.addEventListener('click', (ev) => {
+      if (suppressClick) {
+        suppressClick = false;
+        ev.stopPropagation();
+        ev.preventDefault();
+      }
+    }, true);
   }
 
+  function wireOverlaySwipeBack(overlayEl, scrimEl) {
+    if (!overlayEl || overlayEl._swipeWired) return;
+    overlayEl._swipeWired = true;
+    let drag = null;
+    let docListenersBound = false;
+
+    const clearInline = (flushFirst = false) => {
+      overlayEl.classList.remove('is-swiping-back');
+      if (scrimEl) scrimEl.classList.remove('is-swiping-back');
+      if (flushFirst) {
+        void overlayEl.offsetWidth;
+        if (scrimEl) void scrimEl.offsetWidth;
+      }
+      overlayEl.style.transform = '';
+      overlayEl.style.opacity = '';
+      if (scrimEl) scrimEl.style.opacity = '';
+    };
+
+    const flushDeferredOverlayPatch = () => {
+      if (!pendingOverlayPatchDuringSwipe) return;
+      pendingOverlayPatchDuringSwipe = false;
+      if (activeOverlay !== null) syncOverlayLayer(true);
+    };
+
+    const detachDocListeners = () => {
+      if (!docListenersBound) return;
+      docListenersBound = false;
+      document.removeEventListener('touchmove', onDocTouchMove);
+      document.removeEventListener('touchend', onDocTouchEnd);
+      document.removeEventListener('touchcancel', onDocTouchCancel);
+    };
+
+    const cancelDrag = () => {
+      if (!drag) return;
+      drag = null;
+      isOverlaySwipingBack = false;
+      detachDocListeners();
+      clearInline(false);
+      if (overlaySwipeCleanup === cancelDrag) overlaySwipeCleanup = null;
+      flushDeferredOverlayPatch();
+    };
+
+    const shouldYieldTarget = (target) => {
+      if (!target || typeof target.closest !== 'function') return false;
+      if (target.closest('input, textarea, select')) return true;
+      let cur = target;
+      while (cur && cur !== overlayEl && cur !== document.body) {
+        if (cur.scrollWidth && cur.clientWidth && cur.scrollWidth > cur.clientWidth + 4) {
+          const ovx = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(cur).overflowX : '';
+          if (ovx === 'auto' || ovx === 'scroll') return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const findTouch = (list, id) => {
+      for (const t of Array.from(list || [])) {
+        if (t.identifier === id) return t;
+      }
+      return null;
+    };
+
+    const onDocTouchMove = (e) => {
+      if (!drag) return;
+      if ((e.touches ? e.touches.length : 0) !== 1) {
+        cancelDrag();
+        return;
+      }
+      const t = findTouch(e.touches, drag.touchId);
+      if (!t) return;
+      const dx = t.clientX - drag.startX;
+      const dy = t.clientY - drag.startY;
+      if (!drag.locked) {
+        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) >= SWIPE_LOCK_THRESHOLD_PX) {
+          cancelDrag();
+          return;
+        }
+        if (Math.abs(dx) < SWIPE_LOCK_THRESHOLD_PX) return;
+        if (dx <= 0) {
+          cancelDrag();
+          return;
+        }
+        drag.locked = true;
+        overlayEl.classList.add('is-swiping-back');
+        if (scrimEl) scrimEl.classList.add('is-swiping-back');
+      }
+      const now = Date.now();
+      const dt = Math.max(1, now - drag.lastT);
+      drag.vx = (t.clientX - drag.lastX) / dt;
+      drag.lastX = t.clientX;
+      drag.lastT = now;
+      drag.dx = Math.max(0, dx);
+      const progress = Math.max(0, Math.min(1, drag.dx / drag.width));
+      overlayEl.style.transform = `translate3d(${drag.dx.toFixed(1)}px, 0, 0)`;
+      overlayEl.style.opacity = (1 - progress * 0.15).toFixed(3);
+      if (scrimEl) scrimEl.style.opacity = (1 - progress * 0.85).toFixed(3);
+    };
+
+    const finish = (e, cancelled) => {
+      if (!drag) return;
+      const active = drag;
+      if (!cancelled) {
+        const t = findTouch(e.changedTouches, active.touchId);
+        if (!t) return;
+      }
+      drag = null;
+      isOverlaySwipingBack = false;
+      detachDocListeners();
+      if (overlaySwipeCleanup === cancelDrag) overlaySwipeCleanup = null;
+      if (!active.locked || cancelled) {
+        clearInline(false);
+        flushDeferredOverlayPatch();
+        return;
+      }
+      const decision = computeSwipeBackDecision({ dx: active.dx, width: active.width, vx: active.vx });
+      if (decision.shouldClose) {
+        pendingOverlayPatchDuringSwipe = false;
+        clearInline(true);
+        haptic('tick');
+        if (activeOverlay === 'search') searchMode = 'navigate';
+        closeOverlay({ edge: 'left' });
+      } else {
+        clearInline(false);
+        flushDeferredOverlayPatch();
+      }
+    };
+
+    const onDocTouchEnd = (e) => finish(e, false);
+    const onDocTouchCancel = (e) => finish(e, true);
+
+    overlayEl.addEventListener('touchstart', (e) => {
+      if (overlayEl.hasAttribute('data-closing')) return;
+      if ((e.touches ? e.touches.length : 0) !== 1) {
+        cancelDrag();
+        return;
+      }
+      const t = e.touches[0];
+      const vw = Number(window.innerWidth || 0);
+      if (t.clientX < SWIPE_EDGE_GUARD_PX || (vw > 0 && t.clientX > vw - SWIPE_EDGE_GUARD_PX)) {
+        return;
+      }
+      if (shouldYieldTarget(e.target)) return;
+      const width = Math.max(240, overlayEl.offsetWidth || vw || 360);
+      drag = {
+        touchId: t.identifier,
+        startX: t.clientX,
+        startY: t.clientY,
+        lastX: t.clientX,
+        lastT: Date.now(),
+        vx: 0,
+        dx: 0,
+        locked: false,
+        width,
+      };
+      isOverlaySwipingBack = true;
+      overlaySwipeCleanup = cancelDrag;
+      if (!docListenersBound) {
+        docListenersBound = true;
+        document.addEventListener('touchmove', onDocTouchMove, { passive: true });
+        document.addEventListener('touchend', onDocTouchEnd, { passive: true });
+        document.addEventListener('touchcancel', onDocTouchCancel, { passive: true });
+      }
+    }, { passive: true });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      cancelOverlaySwipe();
+      cancelActiveSheetDrag();
+      clearBackGestureTarget(false);
+    }
+  });
+  window.addEventListener('blur', () => {
+    cancelOverlaySwipe();
+    cancelActiveSheetDrag();
+    clearBackGestureTarget(false);
+  });
+  window.addEventListener('orientationchange', () => {
+    cancelOverlaySwipe();
+    cancelActiveSheetDrag();
+    clearBackGestureTarget(false);
+  });
+
   function wireProfileScrub(rootEl) {
+    if (!rootEl) return;
     const plots = rootEl.querySelectorAll('.sn-profile-plot[data-profile-key]');
     plots.forEach((plot) => {
       const key = plot.getAttribute('data-profile-key');
@@ -2074,6 +3365,7 @@
       };
 
       plot.addEventListener('pointerdown', (ev) => {
+        if (!active) activeProfileScrubCount += 1;
         active = true;
         moved = false;
         suppressClick = false;
@@ -2098,6 +3390,11 @@
         if (moved) suppressClick = true;
         active = false;
         moved = false;
+        activeProfileScrubCount = Math.max(0, activeProfileScrubCount - 1);
+        if (activeProfileScrubCount === 0 && pendingProfileScrubRender) {
+          pendingProfileScrubRender = false;
+          render(true);
+        }
       };
       plot.addEventListener('pointerup', endScrub);
       plot.addEventListener('pointercancel', endScrub);
@@ -2116,33 +3413,367 @@
     });
   }
 
-  function render(preserveSearchInput = false) {
-    // Keep search input focus intact on background applyState updates
-    if (preserveSearchInput && activeOverlay === 'search' && document.getElementById('sn-search-input')) {
-      patchSearchResultsOnly();
-      const oldToast = uiRoot.querySelector('.sn-toast');
-      if (oldToast) oldToast.remove();
-      const toastHtml = renderToast();
-      if (toastHtml) uiRoot.insertAdjacentHTML('beforeend', toastHtml);
+  function syncSearchFilterBar(overlayEl) {
+    if (!overlayEl) return;
+    const st = (state && state.status) || {};
+    const hasGroomed = Array.isArray(st.groomedTrailKeys) && st.groomedTrailKeys.length > 0;
+    const wantBar = hasGroomed && searchCategory === 'trails';
+    let bar = overlayEl.querySelector('.sn-search-filter-bar');
+    if (wantBar) {
+      if (!bar) {
+        bar = htmlToEl(`
+          <div class="sn-search-filter-bar">
+            <button type="button" class="sn-seg-btn ${searchGroomedOnly ? 'is-active' : ''}" data-act="toggle-search-groomed">Groomed only</button>
+          </div>
+        `);
+        const resultsEl = overlayEl.querySelector('#sn-search-results');
+        if (bar && resultsEl) overlayEl.insertBefore(bar, resultsEl);
+      } else {
+        const btn = bar.querySelector('[data-act="toggle-search-groomed"]');
+        if (btn) btn.classList.toggle('is-active', searchGroomedOnly);
+      }
+    } else if (bar) {
+      bar.remove();
+    }
+  }
+
+  function patchSearchResultsOnly(slideDir = 'none') {
+    const overlayEl = getLiveOverlay('search');
+    if (!overlayEl) return;
+    if (isOverlaySwipingBack && (!slideDir || slideDir === 'none')) {
+      pendingOverlayPatchDuringSwipe = true;
       return;
     }
+    syncSearchFilterBar(overlayEl);
+    const container = overlayEl.querySelector('#sn-search-results');
+    if (container) {
+      const nextHtml = buildSearchResultsHtml();
+      const changed = setHtmlIfChanged(container, nextHtml);
+      if (slideDir && slideDir !== 'none') {
+        container.scrollTop = 0;
+        applyTabSlideAnimation(container, slideDir);
+      } else if (changed && !searchQuery) {
+        // Keep current scroll on unchanged query ticks
+      }
+    }
+    const clearBtn = overlayEl.querySelector('#sn-search-clear');
+    if (clearBtn) clearBtn.classList.toggle('sn-hidden', !searchQuery);
+  }
 
-    // Keep text input focus inside Layers Map/Flag tabs on background applyState updates
-    const activeEl = document.activeElement;
-    if (
-      preserveSearchInput &&
-      activeOverlay === 'layers' &&
-      activeEl &&
-      (activeEl.id === 'sn-worker-url' || activeEl.id === 'sn-flag-note')
-    ) {
-      return;
+  function patchRightRailInPlace() {
+    const rail = stageLayer.querySelector('.sn-right-rail:not([data-closing])');
+    if (rail) {
+      setHtmlIfChanged(rail, renderRightRailInnerHtml());
+      applyBearingToRail(rail);
+    }
+  }
+
+  function patchExploreInPlace() {
+    const status = getStatusPillInfo();
+    const topStack = stageLayer.querySelector('.sn-top-stack:not([data-closing])');
+    if (topStack) {
+      const dot = topStack.querySelector('.sn-status-chip .sn-dot');
+      const nextDotCls = `sn-dot ${status.dotClass}`;
+      if (dot && dot.className !== nextDotCls) dot.className = nextDotCls;
+      const label = topStack.querySelector('[data-status-label]');
+      if (label && label.textContent !== status.label) label.textContent = status.label;
+      const liftsLbl = topStack.querySelector('[data-lifts-chip-label]');
+      const nextLiftsText = `Lifts ${status.open}/${status.total}`;
+      if (liftsLbl && liftsLbl.textContent !== nextLiftsText) liftsLbl.textContent = nextLiftsText;
+      const placeholder = topStack.querySelector('.sn-search-placeholder');
+      const nextPlaceholder = `Search ${catalog.shortName || 'Bear Valley'}…`;
+      if (placeholder && placeholder.textContent !== nextPlaceholder) placeholder.textContent = nextPlaceholder;
+    }
+    patchRightRailInPlace();
+    const liveLegend = stageLayer.querySelector('.sn-map-radar-legend:not([data-closing])');
+    if (trailColorMode === 'steepness') {
+      if (!liveLegend) {
+        const el = htmlToEl(renderMapRadarLegendHtml());
+        const bottomBar = stageLayer.querySelector('.sn-bottom-bar:not([data-closing])');
+        if (el) {
+          if (bottomBar) stageLayer.insertBefore(el, bottomBar);
+          else stageLayer.appendChild(el);
+        }
+      }
+    } else if (liveLegend) {
+      animateExitAndRemove(liveLegend, { maxWaitMs: 180 });
+    }
+  }
+
+  function patchPlaceInPlace() {
+    const f = state && state.inspectedFeature;
+    if (!f) return;
+    const sheetEl = stageLayer.querySelector('[data-sheet="place"]:not([data-closing])');
+    if (!sheetEl) return false;
+    const nextKey = `${f.kind}:${f.id}`;
+    const prevKey = sheetEl.getAttribute('data-feature-key');
+    const contentEl = sheetEl.querySelector('.sn-sheet-content');
+    sheetEl.setAttribute('data-feature-key', nextKey);
+    sheetEl.setAttribute('aria-label', f.title || '');
+    sheetEl.classList.toggle('is-half', placeDetent === 'half');
+    if (contentEl) {
+      if (activeProfileScrubCount > 0) {
+        pendingProfileScrubRender = true;
+        return true;
+      }
+      const nextHtml = renderPlaceSheetContentHtml(f);
+      if (setHtmlIfChanged(contentEl, nextHtml)) {
+        if (prevKey !== nextKey) contentEl.scrollTop = 0;
+        wireProfileScrub(contentEl);
+      }
+    }
+    return true;
+  }
+
+  function patchDirectionsInPlace() {
+    const r = state && state.previewRoute;
+    const tgt = state && state.previewTarget;
+    if (!r && !tgt) return;
+    const prefs = (state && state.prefs) || {};
+    const dirCard = stageLayer.querySelector('.sn-top-stack:not([data-closing]) .sn-dir-card');
+    const sheetEl = stageLayer.querySelector('[data-sheet="directions"]:not([data-closing])');
+    if (!dirCard || !sheetEl) return false;
+
+    const fieldsEl = dirCard.querySelector('.sn-dir-fields');
+    if (fieldsEl) setHtmlIfChanged(fieldsEl, renderDirectionsFieldsHtml());
+
+    const optBarEl = dirCard.querySelector('.sn-dir-options-bar');
+    if (optBarEl) setHtmlIfChanged(optBarEl, renderDirectionsOptionsBarHtml());
+
+    const existingPanel = dirCard.querySelector('.sn-options-panel');
+    if (previewOptionsOpen) {
+      const nextPanelHtml = renderDirectionsOptionsPanelInnerHtml(prefs);
+      if (existingPanel && !existingPanel._collapsing) {
+        setHtmlIfChanged(existingPanel, nextPanelHtml);
+      } else if (!existingPanel) {
+        const panel = document.createElement('div');
+        panel.className = 'sn-options-panel';
+        panel._lastHtml = nextPanelHtml;
+        panel.innerHTML = nextPanelHtml;
+        dirCard.appendChild(panel);
+      }
+    } else if (existingPanel && !existingPanel._collapsing) {
+      existingPanel.remove();
     }
 
+    sheetEl.classList.toggle('is-expanded', previewDetent === 'expanded' && Boolean(r));
+    const contentEl = sheetEl.querySelector('.sn-sheet-content');
+    if (contentEl) {
+      if (activeProfileScrubCount > 0) {
+        pendingProfileScrubRender = true;
+        return true;
+      }
+      const prevScroll = contentEl.scrollTop;
+      const nextHtml = renderDirectionsSheetContentHtml();
+      if (setHtmlIfChanged(contentEl, nextHtml)) {
+        contentEl.scrollTop = prevScroll;
+        wireProfileScrub(contentEl);
+      }
+    }
+    return true;
+  }
+
+  function patchArrivalInPlace() {
+    const arr = state && state.arrivalInfo;
+    if (!arr) return;
+    patchRightRailInPlace();
+    const sheetEl = stageLayer.querySelector('[data-sheet="arrival"]:not([data-closing])');
+    if (!sheetEl) return false;
+    const contentEl = sheetEl.querySelector('.sn-sheet-content');
+    if (contentEl) {
+      const prevScroll = contentEl.scrollTop;
+      const nextHtml = renderArrivalSheetContentHtml(arr);
+      if (setHtmlIfChanged(contentEl, nextHtml)) {
+        contentEl.scrollTop = prevScroll;
+      }
+    }
+    return true;
+  }
+
+  function patchActiveNavInPlace() {
+    const nav = state && state.activeNav;
+    if (!nav) return;
+    const card = stageLayer.querySelector('.sn-top-stack:not([data-closing]) .sn-maneuver-card');
+    const navBottom = stageLayer.querySelector('.sn-nav-bottom:not([data-closing])');
+    if (!card || !navBottom) return false;
+
+    const cur = nav.currentStep || { action: 'CONTINUE', title: 'Continue on route', subtitle: '' };
+    const nxt = nav.nextStep || null;
+    const isOff = nav.motionState === 'OFF_ROUTE_PENDING';
+    const isLift = Boolean(nav.activeLiftId) || nav.motionState === 'RIDING_LIFT';
+    const route = nav.route || null;
+
+    const arrowEl = card.querySelector('.sn-maneuver-arrow');
+    if (arrowEl && arrowEl.getAttribute('data-action') !== String(cur.action || '')) {
+      arrowEl.setAttribute('data-action', String(cur.action || ''));
+      arrowEl.innerHTML = I.navArrow(cur.action, 36);
+    }
+    const distEl = card.querySelector('.sn-maneuver-dist');
+    if (distEl) distEl.textContent = formatDist(nav.distanceToNextStepM);
+    const titleEl = card.querySelector('.sn-maneuver-title');
+    if (titleEl) titleEl.textContent = cur.title || '';
+
+    const thenRow = card.querySelector('.sn-maneuver-then');
+    if (thenRow) {
+      const thenText = thenRow.querySelector('.sn-maneuver-then-text');
+      if (thenText) thenText.textContent = nxt ? `Then: ${nxt.title}` : 'Heading to destination';
+      const oldPill = thenRow.querySelector('.sn-nav-pill-state');
+      const pillText = isOff ? 'Off route' : (isLift && nav.liftEtaSec != null ? `Lift ${formatEtaMin(nav.liftEtaSec)}` : '');
+      if (pillText) {
+        if (oldPill) {
+          oldPill.textContent = pillText;
+          oldPill.classList.toggle('is-off', isOff);
+        } else {
+          const pill = document.createElement('span');
+          pill.className = `sn-nav-pill-state${isOff ? ' is-off' : ''}`;
+          pill.textContent = pillText;
+          thenRow.appendChild(pill);
+        }
+      } else if (oldPill) {
+        oldPill.remove();
+      }
+    }
+
+    const liveRecenter = stageLayer.querySelector('.sn-recenter-pill:not([data-closing])');
+    if (followPaused) {
+      if (!liveRecenter) {
+        const pillEl = htmlToEl(renderRecenterPillHtml());
+        if (pillEl) stageLayer.insertBefore(pillEl, navBottom);
+      }
+    } else if (liveRecenter) {
+      animateExitAndRemove(liveRecenter, { maxWaitMs: 180 });
+    }
+
+    const etaEl = navBottom.querySelector('.sn-nav-eta');
+    if (etaEl) {
+      setHtmlIfChanged(
+        etaEl,
+        `${escHtml(formatEtaMin(nav.remainingDurationSec))} <span style="color:var(--text-secondary);font-size:15px">· ${escHtml(formatDist(nav.remainingDistanceM))}</span>`,
+      );
+    }
+    const etaSubEl = navBottom.querySelector('.sn-nav-eta-sub');
+    if (etaSubEl) {
+      const nextSub = nav.arrivalLocal && nav.closeTimeLocal
+        ? `Arrive ${nav.arrivalLocal} · lifts close ${nav.closeTimeLocal}`
+        : ((route && route.destinationLabel) || '');
+      if (etaSubEl.textContent !== nextSub) etaSubEl.textContent = nextSub;
+    }
+
+    const progressInfo = computeNavProgressInfo(nav);
+    const existingStrip = navBottom.querySelector('.sn-nav-progress-strip');
+    if (progressInfo) {
+      if (existingStrip && existingStrip.getAttribute('data-route-key') === progressInfo.cacheKey) {
+        const dimEl = existingStrip.querySelector('.sn-nav-progress-dim');
+        const cursorEl = existingStrip.querySelector('.sn-nav-progress-cursor');
+        if (dimEl) dimEl.style.width = `${progressInfo.pct.toFixed(1)}%`;
+        if (cursorEl) cursorEl.style.left = `${progressInfo.pct.toFixed(1)}%`;
+      } else {
+        const nextStrip = htmlToEl(renderNavProgressStripHtml(progressInfo));
+        if (existingStrip && nextStrip) {
+          existingStrip.replaceWith(nextStrip);
+        } else if (nextStrip) {
+          const controls = navBottom.querySelector('.sn-nav-controls');
+          const bottomMain = navBottom.querySelector('.sn-nav-bottom-main');
+          if (bottomMain && controls) bottomMain.insertBefore(nextStrip, controls);
+        }
+      }
+    } else if (existingStrip) {
+      existingStrip.remove();
+    }
+
+    const stepsBtn = navBottom.querySelector('[data-act="toggle-nav-steps"]');
+    if (stepsBtn) {
+      stepsBtn.classList.toggle('is-primary', navStepsOpen);
+      const chev = stepsBtn.querySelector('.sn-chev-rot');
+      if (chev) chev.classList.toggle('is-open', navStepsOpen);
+    }
+
+    const drawer = navBottom.querySelector('.sn-nav-steps-drawer');
+    if (navStepsOpen) {
+      if (drawer && !drawer._collapsing) {
+        const voiceOn = Boolean(state && state.voiceEnabled);
+        const voiceBtn = drawer.querySelector('[data-act="toggle-voice"]');
+        if (voiceBtn) {
+          voiceBtn.classList.toggle('is-primary', voiceOn);
+          setHtmlIfChanged(voiceBtn, `${voiceOn ? I.voiceOn(16) : I.voiceOff(16)}<span>${voiceOn ? 'Voice on' : 'Muted'}</span>`);
+        }
+        const sig = getNavDrawerContentSig(nav);
+        if (drawer.getAttribute('data-content-sig') !== sig) {
+          if (activeProfileScrubCount > 0) {
+            pendingProfileScrubRender = true;
+          } else {
+            const prevScroll = drawer.scrollTop;
+            drawer.setAttribute('data-content-sig', sig);
+            const bodyEl = drawer.querySelector('.sn-nav-drawer-body');
+            if (bodyEl) {
+              bodyEl.innerHTML = renderNavStepsDrawerBodyHtml(nav);
+              wireProfileScrub(drawer);
+            }
+            drawer.scrollTop = prevScroll;
+          }
+        }
+      } else if (!drawer) {
+        const nextDrawer = htmlToEl(renderNavStepsDrawerHtml(nav));
+        if (nextDrawer) {
+          navBottom.appendChild(nextDrawer);
+          wireProfileScrub(nextDrawer);
+          wireStepsDrawerDrag(nextDrawer);
+        }
+      }
+    } else if (drawer && !drawer._collapsing) {
+      drawer.remove();
+    }
+
+    syncNavBottomHeight();
+    return true;
+  }
+
+  function syncStageLayer() {
+    const mode = currentScreenMode();
+    if (mode === mountedStageMode) {
+      let patched = true;
+      if (mode === 'explore') patchExploreInPlace();
+      else if (mode === 'place') patched = patchPlaceInPlace() !== false;
+      else if (mode === 'directions') patched = patchDirectionsInPlace() !== false;
+      else if (mode === 'activeNav') patched = patchActiveNavInPlace() !== false;
+      else if (mode === 'arrival') patched = patchArrivalInPlace() !== false;
+      if (patched) return;
+    }
+
+    stageSeq += 1;
+    const seq = stageSeq;
+    cancelActiveSheetDrag();
+    activeProfileScrubCount = 0;
+    pendingProfileScrubRender = false;
+    if (activeBackGesture && activeBackGesture.kind !== 'overlay') {
+      clearBackGestureTarget(false);
+    }
+    detachNavBottomResizeObserver();
     if (window.SkiNavMap && typeof window.SkiNavMap.clearScrubMarker === 'function') {
       window.SkiNavMap.clearScrubMarker();
     }
     activeProfileModels = {};
-    const mode = currentScreenMode();
+
+    if (mode === 'activeNav') {
+      previewOptionsOpen = false;
+      previewDetent = 'peek';
+      placeDetent = 'peek';
+    }
+
+    const outgoing = Array.from(stageLayer.children).filter((el) => !el.hasAttribute('data-closing'));
+    for (const el of outgoing) {
+      if (el.matches('.sn-sheet, .sn-top-stack, .sn-bottom-bar, .sn-nav-bottom, .sn-recenter-pill, .sn-map-radar-legend')) {
+        animateExitAndRemove(el, {
+          maxWaitMs: 200,
+          onDone: () => {
+            if (seq !== stageSeq) return;
+          },
+        });
+      } else {
+        el.remove();
+      }
+    }
+
     let html = '';
     if (mode === 'activeNav') html = renderActiveNav();
     else if (mode === 'directions') html = renderDirections();
@@ -2150,39 +3781,210 @@
     else if (mode === 'arrival') html = renderArrivalCard();
     else html = renderExplore();
 
-    if (activeOverlay === 'search') html += renderSearchOverlay();
-    else if (activeOverlay === 'layers') html += renderLayersOverlay();
-    else if (activeOverlay === 'startPicker') html += renderStartPickerOverlay();
-
-    html += renderToast();
-
-    const nextKey = `${mode}|${activeOverlay || ''}|${layersTab}`;
-    const overlayOpenedSearch = nextKey !== activeRenderKey && activeOverlay === 'search';
-    activeRenderKey = nextKey;
-
-    uiRoot.innerHTML = html;
-
-    const placeSheet = uiRoot.querySelector('[data-sheet="place"]');
-    if (placeSheet) wireSheetDrag(placeSheet, 'place');
-    const dirSheet = uiRoot.querySelector('[data-sheet="directions"]');
-    if (dirSheet) wireSheetDrag(dirSheet, 'directions');
-    wireProfileScrub(uiRoot);
-
-    const navBottom = uiRoot.querySelector('.sn-nav-bottom');
-    if (navBottom && navBottom.offsetHeight > 0) {
-      uiRoot.style.setProperty('--sn-nav-bottom-h', `${navBottom.offsetHeight}px`);
-    } else {
-      uiRoot.style.removeProperty('--sn-nav-bottom-h');
+    const frag = htmlToFragment(html);
+    const newSheets = Array.from(frag.querySelectorAll('.sn-sheet'));
+    if (!isInstantMotion()) {
+      for (const sh of newSheets) sh.classList.add('is-entering');
     }
+    stageLayer.appendChild(frag);
 
-    if (overlayOpenedSearch) {
-      const inp = document.getElementById('sn-search-input');
-      if (inp) {
-        setTimeout(() => {
-          try { inp.focus({ preventScroll: true }); } catch (_e) { inp.focus(); }
-        }, 30);
+    if (!isInstantMotion() && newSheets.length > 0) {
+      for (const sh of newSheets) void sh.offsetHeight;
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          if (seq !== stageSeq) return;
+          for (const sh of newSheets) sh.classList.remove('is-entering');
+        });
+      } else {
+        for (const sh of newSheets) sh.classList.remove('is-entering');
       }
     }
+
+    mountedStageMode = mode;
+
+    // Seed _lastHtml caches on freshly mounted containers so subsequent identical applyState ticks are no-ops
+    const rail = stageLayer.querySelector('.sn-right-rail:not([data-closing])');
+    if (rail) {
+      rail._lastHtml = renderRightRailInnerHtml();
+      applyBearingToRail(rail);
+    }
+
+    const placeSheet = stageLayer.querySelector('[data-sheet="place"]:not([data-closing])');
+    if (placeSheet) {
+      const contentEl = placeSheet.querySelector('.sn-sheet-content');
+      if (contentEl && state && state.inspectedFeature) {
+        contentEl._lastHtml = renderPlaceSheetContentHtml(state.inspectedFeature);
+      }
+      wireSheetDrag(placeSheet, 'place');
+    }
+
+    const dirSheet = stageLayer.querySelector('[data-sheet="directions"]:not([data-closing])');
+    if (dirSheet) {
+      const dirCard = stageLayer.querySelector('.sn-top-stack:not([data-closing]) .sn-dir-card');
+      if (dirCard) {
+        const fieldsEl = dirCard.querySelector('.sn-dir-fields');
+        if (fieldsEl) fieldsEl._lastHtml = renderDirectionsFieldsHtml();
+        const optBarEl = dirCard.querySelector('.sn-dir-options-bar');
+        if (optBarEl) optBarEl._lastHtml = renderDirectionsOptionsBarHtml();
+        const optPanel = dirCard.querySelector('.sn-options-panel');
+        if (optPanel) optPanel._lastHtml = renderDirectionsOptionsPanelInnerHtml((state && state.prefs) || {});
+      }
+      const contentEl = dirSheet.querySelector('.sn-sheet-content');
+      if (contentEl) contentEl._lastHtml = renderDirectionsSheetContentHtml();
+      wireSheetDrag(dirSheet, 'directions');
+    }
+
+    const arrivalSheet = stageLayer.querySelector('[data-sheet="arrival"]:not([data-closing])');
+    if (arrivalSheet) {
+      const contentEl = arrivalSheet.querySelector('.sn-sheet-content');
+      if (contentEl && state && state.arrivalInfo) {
+        contentEl._lastHtml = renderArrivalSheetContentHtml(state.arrivalInfo);
+      }
+      wireSheetDrag(arrivalSheet, 'arrival');
+    }
+
+    if (mode === 'activeNav') {
+      const navBottom = stageLayer.querySelector('.sn-nav-bottom:not([data-closing])');
+      attachNavBottomResizeObserver(navBottom);
+      const drawer = navBottom ? navBottom.querySelector('.sn-nav-steps-drawer') : null;
+      if (drawer) wireStepsDrawerDrag(drawer);
+    }
+
+    wireProfileScrub(stageLayer);
+  }
+
+  function syncOverlayLayer(preserveFocus = false, closeEdge = undefined) {
+    if (activeOverlay === mountedOverlayKind) {
+      if (activeOverlay === null) return;
+      const liveOverlay = getLiveOverlay();
+      if (!liveOverlay) {
+        mountedOverlayKind = null;
+      } else {
+        if (isOverlaySwipingBack) {
+          pendingOverlayPatchDuringSwipe = true;
+          return;
+        }
+        if (activeOverlay === 'search') {
+          patchSearchResultsOnly();
+          return;
+        }
+        if (activeOverlay === 'layers') {
+          const activeEl = document.activeElement;
+          if (
+            preserveFocus &&
+            activeEl &&
+            liveOverlay.contains(activeEl) &&
+            (activeEl.id === 'sn-worker-url' || activeEl.id === 'sn-flag-note')
+          ) {
+            return;
+          }
+          const bodyEl = liveOverlay.querySelector('.sn-scroll-body');
+          if (bodyEl) {
+            const prevScroll = bodyEl.scrollTop;
+            const nextHtml = renderLayersBodyHtml();
+            if (setHtmlIfChanged(bodyEl, nextHtml)) {
+              bodyEl.scrollTop = prevScroll;
+            }
+          }
+          liveOverlay.querySelectorAll('.sn-tab').forEach((tabBtn) => {
+            tabBtn.classList.toggle('is-active', tabBtn.getAttribute('data-tab') === layersTab);
+          });
+          return;
+        }
+        if (activeOverlay === 'startPicker') {
+          const bodyEl = liveOverlay.querySelector('.sn-scroll-body');
+          const nextOverlay = htmlToEl(renderStartPickerOverlay());
+          const nextBody = nextOverlay ? nextOverlay.querySelector('.sn-scroll-body') : null;
+          if (bodyEl && nextBody) {
+            const prevScroll = bodyEl.scrollTop;
+            if (setHtmlIfChanged(bodyEl, nextBody.innerHTML)) {
+              bodyEl.scrollTop = prevScroll;
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    overlaySeq += 1;
+    const seq = overlaySeq;
+    pendingOverlayPatchDuringSwipe = false;
+    cancelOverlaySwipe();
+    if (activeBackGesture && activeBackGesture.kind === 'overlay') {
+      clearBackGestureTarget(false);
+    }
+
+    const outgoing = Array.from(overlayLayer.children).filter((el) => !el.hasAttribute('data-closing'));
+    for (const el of outgoing) {
+      const isOv = el.classList.contains('sn-overlay');
+      const edge = isOv ? closeEdge : undefined;
+      animateExitAndRemove(el, { edge, maxWaitMs: 200, stripIds: isOv });
+    }
+
+    mountedOverlayKind = activeOverlay;
+    if (activeOverlay === null) return;
+
+    const scrimEl = document.createElement('div');
+    scrimEl.className = 'sn-overlay-scrim';
+    scrimEl.setAttribute('data-act', 'close-overlay');
+    scrimEl.setAttribute('aria-hidden', 'true');
+
+    let overlayHtml = '';
+    if (activeOverlay === 'search') overlayHtml = renderSearchOverlay();
+    else if (activeOverlay === 'layers') overlayHtml = renderLayersOverlay();
+    else if (activeOverlay === 'startPicker') overlayHtml = renderStartPickerOverlay();
+
+    const overlayEl = htmlToEl(overlayHtml);
+    if (!overlayEl) return;
+
+    if (activeOverlay === 'search') {
+      const resEl = overlayEl.querySelector('#sn-search-results');
+      if (resEl) resEl._lastHtml = resEl.innerHTML;
+    } else if (activeOverlay === 'layers') {
+      const bodyEl = overlayEl.querySelector('.sn-scroll-body');
+      if (bodyEl) bodyEl._lastHtml = bodyEl.innerHTML;
+    }
+
+    overlayLayer.appendChild(scrimEl);
+    overlayLayer.appendChild(overlayEl);
+    wireOverlaySwipeBack(overlayEl, scrimEl);
+
+    if (activeOverlay === 'search') {
+      const focusInput = () => {
+        if (seq !== overlaySeq || activeOverlay !== 'search') return;
+        const liveSearch = getLiveOverlay('search');
+        const inp = liveSearch ? liveSearch.querySelector('#sn-search-input') : null;
+        if (inp) {
+          try { inp.focus({ preventScroll: true }); } catch (_e) { inp.focus(); }
+        }
+      };
+      if (isInstantMotion()) {
+        focusInput();
+      } else {
+        setTimeout(focusInput, 30);
+      }
+    }
+  }
+
+  function openOverlay(kind) {
+    activeOverlay = kind;
+    syncOverlayLayer(false);
+    syncCanGoBack();
+  }
+
+  function closeOverlay({ edge } = {}) {
+    if (activeOverlay === null) return;
+    activeOverlay = null;
+    syncOverlayLayer(false, edge);
+    syncCanGoBack();
+    applySettledPadding(false);
+  }
+
+  function render(preserveSearchInput = false) {
+    syncStageLayer();
+    syncOverlayLayer(preserveSearchInput);
+    syncToastLayer();
+    syncCanGoBack();
 
     if (activeOverlay === null) {
       applySettledPadding(false);
@@ -2199,25 +4001,24 @@
         haptic('tick');
         searchMode = 'navigate';
         searchCategory = btn.getAttribute('data-cat') || 'all';
-        activeOverlay = 'search';
-        render();
+        openOverlay('search');
         break;
       case 'open-via-picker':
         haptic('tick');
         searchMode = 'pickVia';
         searchCategory = 'trails';
         searchQuery = '';
-        activeOverlay = 'search';
-        render();
+        openOverlay('search');
         break;
       case 'toggle-search-groomed':
         haptic('tick');
         searchGroomedOnly = !searchGroomedOnly;
-        render();
+        patchSearchResultsOnly();
         break;
       case 'ski-full-run':
         if (state && state.inspectedFeature && state.inspectedFeature.kind === 'trail' && state.inspectedFeature.isOpen) {
           haptic('confirm');
+          lastDismissedSheet = null;
           previewDetent = 'peek';
           previewOptionsOpen = false;
           send({ type: 'skiFullRun', trailId: state.inspectedFeature.id });
@@ -2233,10 +4034,11 @@
         break;
       case 'dismiss-arrival':
         haptic('tick');
-        send({ type: 'dismissArrival' });
+        dismissSheetAnimated(stageLayer.querySelector('[data-sheet="arrival"]:not([data-closing])'), 'arrival');
         break;
       case 'arrival-pick': {
         haptic('confirm');
+        lastDismissedSheet = null;
         const arr = state && state.arrivalInfo;
         const destId = btn.getAttribute('data-dest-id');
         const destLabel = btn.getAttribute('data-dest-label');
@@ -2269,52 +4071,53 @@
       case 'open-status':
         haptic('tick');
         layersTab = 'closures';
-        activeOverlay = 'layers';
-        render();
+        openOverlay('layers');
         break;
       case 'open-layers':
         haptic('tick');
         layersTab = 'map';
-        activeOverlay = 'layers';
-        render();
+        openOverlay('layers');
         break;
       case 'open-flag':
         haptic('tick');
         layersTab = 'flag';
-        activeOverlay = 'layers';
-        render();
+        openOverlay('layers');
         break;
       case 'close-overlay':
         haptic('tick');
         searchMode = 'navigate';
-        activeOverlay = null;
-        render();
+        closeOverlay();
         break;
       case 'clear-search': {
         searchQuery = '';
-        const inp = document.getElementById('sn-search-input');
+        const liveSearch = getLiveOverlay('search');
+        const inp = liveSearch ? liveSearch.querySelector('#sn-search-input') : null;
         if (inp) {
           inp.value = '';
-          inp.focus();
+          try { inp.focus({ preventScroll: true }); } catch (_e) { inp.focus(); }
         }
         patchSearchResultsOnly();
         break;
       }
-      case 'search-tab':
+      case 'search-tab': {
         haptic('tick');
-        searchCategory = btn.getAttribute('data-cat') || 'all';
-        uiRoot.querySelectorAll('[data-overlay="search"] .sn-tab').forEach((el) => {
+        const prevCat = searchCategory;
+        const nextCat = btn.getAttribute('data-cat') || 'all';
+        searchCategory = nextCat;
+        const dir = computeTabSlideDirection(SEARCH_TAB_ORDER, prevCat, nextCat);
+        overlayLayer.querySelectorAll('.sn-overlay[data-overlay="search"]:not([data-closing]) .sn-tab').forEach((el) => {
           el.classList.toggle('is-active', el.getAttribute('data-cat') === searchCategory);
         });
-        patchSearchResultsOnly();
+        patchSearchResultsOnly(dir);
         break;
+      }
       case 'pick-item': {
         haptic('confirm');
         const kind = btn.getAttribute('data-kind');
         const id = btn.getAttribute('data-id');
         const wasVia = searchMode === 'pickVia';
         searchMode = 'navigate';
-        activeOverlay = null;
+        closeOverlay();
         if (wasVia) {
           const item = catalog.items.find((it) => it.kind === kind && it.id === id);
           if (item) {
@@ -2327,22 +4130,21 @@
               },
             });
           }
-          render();
           break;
         }
+        lastDismissedSheet = null;
         placeDetent = 'peek';
         send({ type: 'selectCatalogItem', kind, id });
-        render();
         break;
       }
       case 'dismiss-inspect':
         haptic('tick');
-        placeDetent = 'peek';
-        send({ type: 'dismissInspect' });
+        dismissSheetAnimated(stageLayer.querySelector('[data-sheet="place"]:not([data-closing])'), 'place');
         break;
       case 'preview-route':
         if (state && state.inspectedFeature) {
           haptic('confirm');
+          lastDismissedSheet = null;
           previewDetent = 'peek';
           previewOptionsOpen = false;
           send({
@@ -2355,6 +4157,7 @@
       case 'place-start':
         if (state && state.inspectedFeature) {
           haptic('confirm');
+          lastDismissedSheet = null;
           send({
             type: 'startNavigation',
             destNodeId: state.inspectedFeature.routeNodeId,
@@ -2369,40 +4172,33 @@
         break;
       case 'back-to-lodge':
         haptic('confirm');
+        lastDismissedSheet = null;
         previewDetent = 'peek';
         previewOptionsOpen = false;
         send({ type: 'previewBackToLodge' });
         break;
       case 'dismiss-preview':
         haptic('tick');
-        previewOptionsOpen = false;
-        previewDetent = 'peek';
-        send({ type: 'dismissPreview' });
+        dismissSheetAnimated(stageLayer.querySelector('[data-sheet="directions"]:not([data-closing])'), 'directions');
         break;
       case 'open-start-picker':
         haptic('tick');
-        activeOverlay = 'startPicker';
-        render();
+        openOverlay('startPicker');
         break;
       case 'pick-start': {
         haptic('confirm');
         const rawNodeId = btn.getAttribute('data-node-id');
-        activeOverlay = null;
+        closeOverlay();
         send({ type: 'setCustomStart', nodeId: rawNodeId ? rawNodeId : null });
-        render();
         break;
       }
       case 'toggle-preview-options':
         haptic('tick');
-        previewOptionsOpen = !previewOptionsOpen;
-        render();
-        applySettledPadding(true);
+        togglePreviewOptionsPanel(!previewOptionsOpen);
         break;
       case 'toggle-preview-steps':
         haptic('tick');
-        previewDetent = previewDetent === 'expanded' ? 'peek' : 'expanded';
-        render();
-        applySettledPadding(true);
+        setSheetDetent('directions', previewDetent === 'expanded' ? 'peek' : 'expanded');
         break;
       case 'pref-diff':
         haptic('tick');
@@ -2441,11 +4237,17 @@
       case 'start-nav':
         haptic('confirm');
         navStepsOpen = false;
+        previewOptionsOpen = false;
+        previewDetent = 'peek';
+        placeDetent = 'peek';
         send({ type: 'startNavigation', simulate: false });
         break;
       case 'start-sim':
         haptic('confirm');
         navStepsOpen = false;
+        previewOptionsOpen = false;
+        previewDetent = 'peek';
+        placeDetent = 'peek';
         send({ type: 'startNavigation', simulate: true });
         break;
       case 'stop-nav':
@@ -2455,9 +4257,7 @@
         break;
       case 'toggle-nav-steps':
         haptic('tick');
-        navStepsOpen = !navStepsOpen;
-        render();
-        applySettledPadding(true);
+        toggleNavStepsDrawer(!navStepsOpen);
         break;
       case 'mark-seg-closed':
         haptic('reject');
@@ -2502,11 +4302,30 @@
         send({ type: 'locate' });
         if (window.SkiNavMap) window.SkiNavMap.locateGps();
         break;
-      case 'layers-tab':
+      case 'layers-tab': {
         haptic('tick');
-        layersTab = btn.getAttribute('data-tab') || 'map';
-        render();
+        const prevTab = layersTab;
+        const nextTab = btn.getAttribute('data-tab') || 'map';
+        layersTab = nextTab;
+        const dir = computeTabSlideDirection(LAYERS_TAB_ORDER, prevTab, nextTab);
+        const liveOverlay = overlayLayer.querySelector('.sn-overlay[data-overlay="layers"]:not([data-closing])');
+        if (liveOverlay) {
+          liveOverlay.querySelectorAll('.sn-tab').forEach((el) => {
+            el.classList.toggle('is-active', el.getAttribute('data-tab') === layersTab);
+          });
+          const bodyEl = liveOverlay.querySelector('.sn-scroll-body');
+          if (bodyEl) {
+            const nextHtml = renderLayersBodyHtml();
+            bodyEl._lastHtml = nextHtml;
+            bodyEl.innerHTML = nextHtml;
+            bodyEl.scrollTop = 0;
+            applyTabSlideAnimation(bodyEl, dir);
+          }
+        } else {
+          render();
+        }
         break;
+      }
       case 'set-theme':
         haptic('tick');
         send({ type: 'setMapThemeMode', mode: btn.getAttribute('data-mode') || 'AUTO' });
@@ -2591,68 +4410,191 @@
     applyState(nextState) {
       if (!nextState) return;
       state = nextState;
+      if (!state.activeNav) {
+        navStepsOpen = false;
+      }
+      if (!state.previewRoute && !state.previewTarget) {
+        previewOptionsOpen = false;
+        previewDetent = 'peek';
+        if (lastDismissedSheet && lastDismissedSheet.kind === 'directions') lastDismissedSheet = null;
+      }
+      if (!state.inspectedFeature) {
+        placeDetent = 'peek';
+        if (lastDismissedSheet && lastDismissedSheet.kind === 'place') lastDismissedSheet = null;
+      }
+      if (!state.arrivalInfo) {
+        if (lastDismissedSheet && lastDismissedSheet.kind === 'arrival') lastDismissedSheet = null;
+      }
       syncMapFromState();
       render(true);
     },
   };
 
+  function resolveTopBackTarget() {
+    if (activeOverlay) {
+      const el = getLiveOverlay();
+      const scrimEl = overlayLayer.querySelector('.sn-overlay-scrim:not([data-closing])');
+      return el ? { kind: 'overlay', el, scrimEl } : null;
+    }
+    if (navStepsOpen) {
+      const el = stageLayer.querySelector('.sn-nav-steps-drawer');
+      return el ? { kind: 'steps', el } : null;
+    }
+    if (state && state.activeNav) {
+      return null;
+    }
+    if (previewOptionsOpen && state && (state.previewRoute || state.previewTarget)) {
+      const el = stageLayer.querySelector('.sn-options-panel');
+      return el ? { kind: 'options', el } : null;
+    }
+    if (state && (state.previewRoute || state.previewTarget)) {
+      const el = stageLayer.querySelector('[data-sheet="directions"]:not([data-closing])');
+      return el ? { kind: 'sheet', el } : null;
+    }
+    if (state && state.inspectedFeature) {
+      const el = stageLayer.querySelector('[data-sheet="place"]:not([data-closing])');
+      return el ? { kind: 'sheet', el } : null;
+    }
+    if (state && state.arrivalInfo) {
+      const el = stageLayer.querySelector('[data-sheet="arrival"]:not([data-closing])');
+      return el ? { kind: 'sheet', el } : null;
+    }
+    return null;
+  }
+
   window.SkiNavUI = {
-    handleBack() {
+    onBackGesture(phase, progress, edge) {
+      const p = Math.max(0, Math.min(1, Number(progress) || 0));
+      const explicitEdge = edge === 'left' || edge === 'right' ? edge : null;
+
+      if (phase === 'start' || phase === 'progress') {
+        cancelActiveSheetDrag();
+        cancelOverlaySwipe();
+        let target = activeBackGesture && activeBackGesture.el && activeBackGesture.el.isConnected && !activeBackGesture.el.hasAttribute('data-closing')
+          ? activeBackGesture
+          : null;
+        if (!target) {
+          target = resolveTopBackTarget();
+        }
+        if (!target || !target.el) {
+          clearBackGestureTarget(false);
+          lastCanGoBack = null;
+          return 'exit';
+        }
+        if (activeBackGesture && activeBackGesture.el !== target.el) {
+          clearBackGestureTarget(false);
+        }
+        const gestureEdge = explicitEdge || (activeBackGesture ? activeBackGesture.edge : null);
+        activeBackGesture = {
+          kind: target.kind,
+          el: target.el,
+          scrimEl: target.scrimEl || null,
+          edge: gestureEdge,
+        };
+        if (!isInstantMotion()) {
+          target.el.classList.add('is-swiping-back');
+          if (target.kind === 'overlay') {
+            const dir = gestureEdge === 'right' ? -1 : 1;
+            target.el.style.transform = `translate3d(${(dir * p * 88).toFixed(1)}px, 0, 0) scale(${(1 - p * 0.04).toFixed(4)})`;
+            if (target.scrimEl) {
+              target.scrimEl.classList.add('is-swiping-back');
+              target.scrimEl.style.opacity = (1 - p * 0.65).toFixed(3);
+            }
+          } else if (target.kind === 'options') {
+            target.el.style.transform = `translate3d(0, ${(p * 24).toFixed(1)}px, 0)`;
+            target.el.style.opacity = (1 - p * 0.25).toFixed(3);
+          } else {
+            target.el.style.transform = `translate3d(0, ${(p * 76).toFixed(1)}px, 0)`;
+            target.el.style.opacity = (1 - p * 0.25).toFixed(3);
+          }
+        }
+        return 'consumed';
+      }
+
+      if (phase === 'cancel') {
+        clearBackGestureTarget(false);
+        return 'consumed';
+      }
+
+      if (phase === 'commit') {
+        const commitEdge = explicitEdge || (activeBackGesture ? activeBackGesture.edge : null);
+        clearBackGestureTarget(true);
+        const res = window.SkiNavUI.handleBack({ swipeEdge: commitEdge });
+        if (res === 'exit') lastCanGoBack = null;
+        return res;
+      }
+
+      lastCanGoBack = null;
+      return 'exit';
+    },
+
+    handleBack(opts = {}) {
+      const swipeEdge = opts && (opts.swipeEdge === 'left' || opts.swipeEdge === 'right')
+        ? opts.swipeEdge
+        : undefined;
+
       if (activeOverlay === 'startPicker') {
-        activeOverlay = null;
-        render();
+        closeOverlay({ edge: swipeEdge });
         return 'consumed';
       }
       if (activeOverlay === 'search' || activeOverlay === 'layers') {
         if (activeOverlay === 'search') searchMode = 'navigate';
-        activeOverlay = null;
-        render();
+        closeOverlay({ edge: swipeEdge });
         return 'consumed';
       }
       if (navStepsOpen) {
-        navStepsOpen = false;
-        render();
-        applySettledPadding(true);
+        toggleNavStepsDrawer(false);
         return 'consumed';
       }
       if (state && state.activeNav) {
+        lastCanGoBack = null;
         return 'exit';
       }
+      const hasPreview = Boolean(state && (state.previewRoute || state.previewTarget));
       if (previewOptionsOpen) {
+        if (hasPreview) {
+          togglePreviewOptionsPanel(false);
+          return 'consumed';
+        }
         previewOptionsOpen = false;
-        render();
-        applySettledPadding(true);
-        return 'consumed';
       }
       if (previewDetent === 'expanded') {
+        if (hasPreview) {
+          setSheetDetent('directions', 'peek');
+          return 'consumed';
+        }
         previewDetent = 'peek';
-        render();
-        applySettledPadding(true);
+      }
+      if (hasPreview) {
+        dismissSheetAnimated(stageLayer.querySelector('[data-sheet="directions"]:not([data-closing])'), 'directions');
         return 'consumed';
       }
-      if (state && (state.previewRoute || state.previewTarget)) {
-        send({ type: 'dismissPreview' });
-        return 'consumed';
-      }
+      const hasPlace = Boolean(state && state.inspectedFeature);
       if (placeDetent === 'half') {
+        if (hasPlace) {
+          setSheetDetent('place', 'peek');
+          return 'consumed';
+        }
         placeDetent = 'peek';
-        render();
-        applySettledPadding(true);
-        return 'consumed';
       }
-      if (state && state.inspectedFeature) {
-        send({ type: 'dismissInspect' });
+      if (hasPlace) {
+        dismissSheetAnimated(stageLayer.querySelector('[data-sheet="place"]:not([data-closing])'), 'place');
         return 'consumed';
       }
       if (state && state.arrivalInfo) {
-        send({ type: 'dismissArrival' });
+        dismissSheetAnimated(stageLayer.querySelector('[data-sheet="arrival"]:not([data-closing])'), 'arrival');
         return 'consumed';
       }
+      lastCanGoBack = null;
       return 'exit';
     },
 
     openStateForTest(name, opts = {}) {
       const n = String(name || 'explore');
+      cancelActiveSheetDrag();
+      cancelOverlaySwipe();
+      clearBackGestureTarget(false);
+      lastDismissedSheet = null;
       activeOverlay = null;
       previewOptionsOpen = false;
       previewDetent = opts.expanded ? 'expanded' : 'peek';

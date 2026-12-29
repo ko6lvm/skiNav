@@ -1,4 +1,4 @@
-# skiNav (`org.ko6lvm.skinav`) — `v0.5.0` (`versionCode 13`)
+# skiNav (`org.ko6lvm.skinav`) — `v0.5.1` (`versionCode 14`)
 
 Offline-first, ski-aware turn-by-turn navigation for **Bear Valley Mountain Resort** (California), built to run **in tandem with Slopes** (zero vertical/speed/distance recording — lightweight `"Navigated Run: Point A → Point B"` cards only, active-nav-only foreground service).
 
@@ -23,9 +23,13 @@ skiNav/
     └── render_map_snapshots.mjs # Headless Chromium (SwiftShader) 13-snapshot offline visual & 3D no-clip check
 ```
 
-There is no Electron desktop shell at this stage; Android renders the entire Google Maps-inspired Pure + Iris UI inside the single persistent offline `WebView` with a thin native Kotlin shell handling edge-to-edge system bars, `--android-inset-*` CSS injection, `OnBackPressedCallback`, API-30-guarded haptics, GPS/TTS/foreground-service lifecycle, and origin-checked `SkiNavBridge` messaging.
+There is no Electron desktop shell at this stage; Android renders the entire Google Maps-inspired Pure + Iris UI inside the single persistent offline `WebView` with a thin native Kotlin shell handling edge-to-edge system bars, `--android-inset-*` CSS injection, Android 13–16 predictive back (`enableOnBackInvokedCallback="true"`, `OnBackPressedCallback` + `BackEventCompat`), API-30-guarded haptics, GPS/TTS/foreground-service lifecycle, and origin-checked `SkiNavBridge` messaging.
 
 ## Key Features
+- **AgyRemote-Standard Motion & Predictive Back (`v0.5.1`)**:
+  - Persistent 3-slot DOM (`#sn-stage-layer`, `#sn-overlay-layer`, `#sn-toast-layer`) with compositor-only `cubic-bezier(0.2, 0, 0, 1)` transitions, `@starting-style` + separate `transition-behavior: allow-discrete;` + `[data-closing]` exit animations (duplicate-ID stripping on dying overlays, `stageSeq`/`overlaySeq` epoch guards, `300 ms` ghost-sheet suppression), and in-place patching across all 5 modes (`setHtmlIfChanged` + scrub deferral so 1 Hz GPS ticks never flicker profiles or cancel drags).
+  - Tactile press physics (`120ms ease` colors/bg, `90ms ease` `scale`: `0.97` controls, `0.988` rows/cards), subtle flat `.sn-overlay-scrim` (zero `blur()`), mobile `22 px` slide vs desktop `>= 680px` `10 px` + `scale(0.975)` overlay enter/exit, pull-down/pull-up sheet drag physics (`Place`, `Directions`, `Arrival` — drag from handle, header, or `.sn-sheet-content` at `scrollTop <= 0`, pull-down-to-dismiss, rubber-band resistance, WAAPI `200ms`/`170ms` detent resize), WAAPI collapsible `Options` & `Steps` drawers (`170ms`/`145ms`, chevron rotation, `ResizeObserver`-synced `--sn-nav-bottom-h` tracking `.sn-recenter-pill` frame-by-frame, pull-down-to-collapse on Steps), and directional `180ms` tab slide transitions (`Layers` & `Search`).
+  - 1:1 Android 13–16 predictive back-swipe via `OnBackPressedCallback`/`BackEventCompat` (`start`/`progress` throttled at `16ms`/`0.015f`, `cancel`/`commit`, `setCanGoBack` parity with `handleBack` incl. `activeNav` guard, `lastBackEdge` reset for 3-button/hardware Back, mid-gesture cancel) plus horizontal Web touch swipe-back (`SWIPE_EDGE_GUARD_PX=28`, detached-target patch deferral). Full `@media (prefers-reduced-motion: reduce)` (`75ms` opacity fades, `scale: 1`) and `html[data-motion="reduced"]` (`0ms` for deterministic `?snapshot=1` renders).
 - **Icons & Notifications**: Solid white-on-black (`#FFFFFF` on `#0B0B0C`) adaptive launcher icon with matching Material You `<monochrome>` `evenOdd` silhouette, plus a crisp `24dp` `ic_stat_skinav` notification icon tinted `#6D4EB3` for active navigation.
 - **5-State Offline WebView UI (Pure + Iris, Day & Dusk) + Arrival Card**:
   - **Explore**: Floating top Search pill + live lift status chip (`open/total`), `4` non-scrolling category chips (`Lifts`, `Parks`, `Lodge`, `Patrol/WC`), right-edge `Difficulty / Layers / Compass / 3D / Locate` rail (shows active difficulty cap & opens Routing & Difficulty), optional bottom-left `0°–40°+` steepness radar legend when `Trail color = Steepness`, foreground-only live GPS tracking with a high-contrast **3-layer Electric Teal/Cyan puck** (`#0891B2` Day / `#22D3EE` Dusk), and bottom **`Back to Lodge`** + Iris **`Directions`** capsules.
@@ -109,7 +113,7 @@ cd pack-builder && python3 -m unittest discover -s tests -v
 # 2. Cloudflare Worker (4 test cases in status-worker/test/normalize.test.js)
 cd status-worker && npm run check && npm test
 
-# 3. WebView & web PWA JS syntax, unit tests (search/profile/strip/arrival: 15, web server/bridge/router: 6), and CSS restraint check
+# 3. WebView & web PWA JS syntax, unit tests (search/profile/strip/arrival/motion: 18, web server/bridge/router: 6), and CSS restraint check
 for f in web/*.mjs web/*.js android/app/src/main/assets/map/{app,icons,search,ui,mock_bridge}.js tools/*.mjs; do node --check "$f" || exit 1; done
 node --test tools/test_search.mjs tools/test_web_server.mjs
 ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700|bold)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete" android/app/src/main/assets/map/ui.css web/web.css
